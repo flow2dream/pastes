@@ -248,10 +248,10 @@ final class CaptureReferencePanel: NSPanel {
     private var localClickMonitor: Any?
     private var zoomFrames: CaptureZoomFrameAccumulator?
 
-    func selectImage() {
+    func selectImage(focusing: Bool = true) {
         guard acceptsImageZoom else { return }
         if isImageSelected {
-            focusImageForSystemGestures()
+            if focusing { focusImageForSystemGestures() }
             return
         }
         if referenceImageSize == nil { referenceImageSize = frame.insetBy(dx: 12, dy: 12).size }
@@ -261,7 +261,11 @@ final class CaptureReferencePanel: NSPanel {
         (contentView as? CaptureReferenceSurface)?.imageView.resetPinch()
         (contentView as? CaptureReferenceSurface)?.updateDecoration()
         (contentView as? CaptureReferenceSurface)?.showZoomStatus()
-        focusImageForSystemGestures()
+        // Context menus call this before the menu tracks. Activating an
+        // accessory app from that path switches Spaces back to the desktop
+        // where Pastes was last frontmost, so the image appears to "return
+        // home" as soon as the user opens Close. Pinch focus stays on click.
+        if focusing { focusImageForSystemGestures() }
         CaptureZoomLiveLog.shared.record(.state, window: windowNumber,
             "selected input=NSMagnificationGestureRecognizer scale=\(imageZoomStatus?.scale ?? 1) key=\(isKeyWindow) appActive=\(NSApp.isActive) frontmostPID=\(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0) nonactivating=\(styleMask.contains(.nonactivatingPanel)) \((contentView as? CaptureReferenceDragView)?.systemInputStatus ?? "no image view")")
         localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
@@ -761,7 +765,9 @@ class CaptureReferenceDragView: NSView, NSGestureRecognizerDelegate {
                       width: size.width, height: size.height)
     }
     override func menu(for event: NSEvent) -> NSMenu? {
-        (window as? CaptureReferencePanel)?.selectImage()
+        // Select for the highlight only. Do not activate the app: that Space
+        // switch is the "closing a pinned image jumps back to the desktop" bug.
+        (window as? CaptureReferencePanel)?.selectImage(focusing: false)
         let menu = NSMenu()
         for (title, action) in [(C("关闭", "Close"), #selector(closeImage)),
                                 (C("销毁", "Destroy"), #selector(destroyImage)),
