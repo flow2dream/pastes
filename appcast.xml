@@ -6,6 +6,29 @@
         <description>Most recent changes with links to updates.</description>
         <language>en</language>
         <item>
+            <title>Version 1.2.1</title>
+            <description><![CDATA[
+                <h3>Pastes v1.2.1</h3>
+                <ul>
+                    <li>右键悬浮图不再激活应用，关闭时不会切回 Pastes 上次所在的桌面</li>
+                    <li>单击图片仍会取得焦点以便捏合缩放；关闭后图片从当前位置挂回图片架</li>
+                </ul>
+                <p>从 1.2.0 升级继续使用同一 SQLite 数据目录，不会重置现有历史和固定记录。</p>
+                <p>Apple Silicon，macOS 26.0+。使用开发证书签名，尚未进行 Developer ID 公证。</p>
+                <p>Right-clicking a pinned image no longer switches desktops. Clicking it still focuses the image for pinch zoom, and Close still returns it to the shelf.</p>
+            ]]></description>
+            <pubDate>Fri, 18 Dec 2026 00:31:20 +0800</pubDate>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <enclosure
+                url="https://github.com/flow2dream/pastes/releases/download/v1.2.1/Pastes-1.2.1-arm64.dmg"
+                sparkle:version="6"
+                sparkle:shortVersionString="1.2.1"
+                length="2446967"
+                type="application/octet-stream"
+                sparkle:edSignature="YHHVFuykqpzdceuhLzmyF/SBVxwMStg7KKZ5EgO9mHat9A4iPShSZ5JLnu65OfVO1PLIn7TjFuQ5ujHdCIQ/Dg=="
+            />
+        </item>
+        <item>
             <title>Version 1.2.0</title>
             <description><![CDATA[
                 <h3>Pastes v1.2.0</h3>

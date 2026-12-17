@@ -2,7 +2,7 @@
 
 Clipboard history, a capture shelf, and screenshot annotation for macOS. Keep useful text close, hang reference images above your workspace, and pin screenshots on top of other apps.
 
-[中文文档](README_CN.md) · [Download v1.2.0](https://github.com/flow2dream/pastes/releases/tag/v1.2.0) · [Release notes](docs/RELEASE-v1.2.0.md) · [Report an issue](https://github.com/flow2dream/pastes/issues)
+[中文文档](README_CN.md) · [Download v1.2.1](https://github.com/flow2dream/pastes/releases/tag/v1.2.1) · [Release notes](docs/RELEASE-v1.2.1.md) · [Report an issue](https://github.com/flow2dream/pastes/issues)
 
 ## Features
 
@@ -32,7 +32,7 @@ The screenshots below use sample content.
 
 ## Installation
 
-1. Download **`Pastes-1.2.0-arm64.dmg`** from the [v1.2.0 release](https://github.com/flow2dream/pastes/releases/tag/v1.2.0).
+1. Download **`Pastes-1.2.1-arm64.dmg`** from the [v1.2.1 release](https://github.com/flow2dream/pastes/releases/tag/v1.2.1).
 2. Quit any older Pastes process, open the DMG, and drag **Pastes.app** into **Applications**.
 3. Launch Pastes. Its icon appears in the menu bar.
 4. Allow automatic paste or screen capture when you use those features; see [Permissions](#permissions).
@@ -233,7 +233,7 @@ Before publishing a production update, validate its DMG against the matching app
 
 ```bash
 xcrun swift scripts/validate-update.swift \
-  appcast.xml build/releases/v1.2.0/Pastes-1.2.0-arm64.dmg
+  appcast.xml build/releases/v1.2.1/Pastes-1.2.1-arm64.dmg
 ```
 
 The validator checks archive length, Ed25519 update signature, application code signature, production bundle identity, minimum system version, and version metadata without installing or launching the packaged app. `sparkle:version` must equal `CFBundleVersion`; `sparkle:shortVersionString` must equal `CFBundleShortVersionString`. A development application is rejected from the production feed.

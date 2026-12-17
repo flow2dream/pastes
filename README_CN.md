@@ -4,7 +4,7 @@
 
 Pastes 是一款 macOS 菜单栏工具，将剪贴板历史、图片架、截图标注和悬浮参考图片放在同一个应用中。界面采用清透磨砂玻璃、圆角卡片和细高光，支持浅色、深色外观与系统辅助功能设置。
 
-[English](README.md) · [下载 1.2.0](https://github.com/flow2dream/pastes/releases/tag/v1.2.0) · [更新说明](docs/RELEASE-v1.2.0.md) · [反馈问题](https://github.com/flow2dream/pastes/issues)
+[English](README.md) · [下载 1.2.1](https://github.com/flow2dream/pastes/releases/tag/v1.2.1) · [更新说明](docs/RELEASE-v1.2.1.md) · [反馈问题](https://github.com/flow2dream/pastes/issues)
 
 ## 功能概览
 
@@ -38,7 +38,7 @@ Pastes 是一款 macOS 菜单栏工具，将剪贴板历史、图片架、截图
 
 ## 安装与升级
 
-1. 前往 [Pastes 1.2.0 Release](https://github.com/flow2dream/pastes/releases/tag/v1.2.0)，下载 `Pastes-1.2.0-arm64.dmg`。
+1. 前往 [Pastes 1.2.1 Release](https://github.com/flow2dream/pastes/releases/tag/v1.2.1)，下载 `Pastes-1.2.1-arm64.dmg`。
 2. 打开镜像，将 `Pastes.app` 拖入「应用程序」。更新已有应用前，先退出旧进程。
 3. 启动 Pastes。应用常驻菜单栏，不显示 Dock 图标；左键打开剪贴板，右键可截图、打开图片架、进入设置或退出。
 4. 根据需要授予自动粘贴和截图权限，详见[权限说明](#权限说明)。
@@ -245,7 +245,7 @@ make run
 
 ```bash
 xcrun swift scripts/validate-update.swift \
-  appcast.xml build/releases/v1.2.0/Pastes-1.2.0-arm64.dmg
+  appcast.xml build/releases/v1.2.1/Pastes-1.2.1-arm64.dmg
 ```
 
 它检查文件长度、Ed25519 签名、应用代码签名、正式 bundle ID、最低系统要求以及构建号／展示版本的一致性，并拒绝将开发包用于正式更新源。`make package` 本身不生成 Sparkle 更新签名或上传 GitHub。
