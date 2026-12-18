@@ -1,38 +1,16 @@
-# Xcode
-build/
-*.xcodeproj/xcuserdata/
-*.xcodeproj/project.xcworkspace/xcuserdata/
-DerivedData/
-*.hmap
-*.ipa
-*.dSYM.zip
+# Local Cargo and macOS build outputs
+/target/
+/build/
+/dist/
+*.dmg
 *.dSYM
+*.dSYM.zip
 
-# macOS
+# Local certificate selector
+.pastes-signing-identity
+
+# Finder metadata
 .DS_Store
 .AppleDouble
 .LSOverride
 ._*
-
-# Local development signing certificate selection
-.pastes-signing-identity
-
-# Swift Package Manager
-.build/
-Packages/
-Package.pins
-*.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
-
-# Misc
-*.moved-aside
-*.pbxuser
-!default.pbxuser
-*.mode1v3
-!default.mode1v3
-*.mode2v3
-!default.mode2v3
-*.perspectivev3
-!default.perspectivev3
-
-# DMG (rebuild locally)
-*.dmg

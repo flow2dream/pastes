@@ -1,9 +1,11 @@
 # Third-party notices
 
+The Rust dependencies and the offline validator are listed in [the dependency notices](docs/DEPENDENCY_LICENSES.txt). In a packaged application the notices are in the Resources folder.
+
 ## Tendedero
 
-The clothesline layout, rope, clips, glass photo frames, animation parameters, native floating-image content and magnification approach, screen-sized display thumbnails, and system Markup / AVKit trimming workflows are adapted from
-Tendedero by Alejandro Buján: https://github.com/alejandrobujan/tendedero
+The clothesline layout, rope, clips, glass photo frames, animation parameters, native floating-image content and magnification approach, screen-sized display thumbnails, and AVKit trimming workflows are adapted from
+[Tendedero by Alejandro Buján](https://github.com/alejandrobujan/tendedero).
 Pastes uses its own name, icon and user interface. Tendedero branding and artwork are not included.
 
 MIT License

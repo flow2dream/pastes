@@ -1,0 +1,995 @@
+//! The shelf occupies the top of the pointer's display. Floating items own
+//! their files but do not participate in layout until returned successfully.
+use super::*;
+use pastes::{
+    library::{Item, Kind, Remove, Target},
+    watcher::{self, Stamp, Tracker},
+};
+use std::{
+    fs,
+    time::{Duration, Instant, SystemTime},
+};
+
+pub struct Shelf {
+    pub win: Window,
+    pub preview: Window,
+    pub focus: Option<String>,
+    pub dropping: bool,
+    scroll: f64,
+    hover: Option<(String, Instant)>,
+    preview_key: Option<String>,
+    pressed: Option<(Cmd, Point, Instant)>,
+    click: Option<(String, Instant)>,
+    reveal: Option<Instant>,
+    arrived: Option<(String, Instant)>,
+    copied: Option<(String, Instant)>,
+    dragged: Option<(String, PathBuf)>,
+    page_width: f64,
+    region: ShelfRegion,
+    top: f64,
+    flights: Vec<Flight>,
+    generation: u64,
+}
+struct Flight {
+    win: Window,
+    im: R<NSImage>,
+    from: Rect,
+    to: Rect,
+    start: Instant,
+    fade: bool,
+    finish: Option<u64>,
+}
+impl Shelf {
+    pub fn new() -> Self {
+        Self {
+            win: Window::new(Id::Shelf, rect(0., 0., 720., 210.)),
+            preview: Window::new(Id::Preview, rect(0., 0., 100., 100.)),
+            focus: None,
+            dropping: false,
+            scroll: 0.,
+            hover: None,
+            preview_key: None,
+            pressed: None,
+            click: None,
+            reveal: None,
+            arrived: None,
+            copied: None,
+            dragged: None,
+            page_width: 0.,
+            region: Default::default(),
+            top: 210.,
+            flights: vec![],
+            generation: 0,
+        }
+    }
+    pub fn animating(&self) -> bool {
+        !self.flights.is_empty() || self.arrived.is_some()
+    }
+    fn dismiss_preview(&mut self) {
+        self.hover = None;
+        self.preview_key = None;
+        self.preview.hide()
+    }
+    fn layout(&self, n: usize, adaptive: bool) -> ShelfLayout {
+        ShelfLayout {
+            width: self.win.bounds().w,
+            count: n,
+            adaptive,
+            scroll: self.scroll,
+        }
+    }
+    pub fn card(&self, key: &str) -> Option<Rect> {
+        self.win
+            .view
+            .rect(&Cmd::Media(key.to_string()))
+            .map(|r| r.shift(self.win.frame().origin()))
+    }
+    pub fn position(&mut self, screen: Rect) {
+        self.win
+            .resize(rect(screen.x, screen.top() - 210., screen.w, 210.));
+    }
+}
+impl App {
+    pub fn item(&self, key: &str) -> Option<Item> {
+        self.snap.shelf.iter().find(|i| i.id == key).cloned()
+    }
+    pub fn media_path(&self, item: &Item) -> PathBuf {
+        self.folder.join("CaptureLibrary").join(&item.filename)
+    }
+    pub fn show_shelf(&mut self, brief: bool) {
+        if !self.prefs.enabled || self.capturing {
+            return;
+        }
+        let monitor = ui::active_screen();
+        let screen = rr(monitor.visibleFrame());
+        self.shelf.position(screen);
+        self.shelf.top = 210. + rr(monitor.frame()).top() - screen.top();
+        self.shelf.win.panel.setIgnoresMouseEvents(false);
+        if self.prefs.adaptive && self.shelf.page_width != screen.w {
+            self.shelf.page_width = screen.w;
+            self.update_limit(self.prefs.clone())
+        }
+        if !self.shelf.win.visible() {
+            self.shelf.scroll = 0.;
+        }
+        self.shelf.reveal =
+            Some(Instant::now() + Duration::from_millis(if brief { 1600 } else { 3200 }));
+        self.render_shelf();
+        if !self.prefs.isolated {
+            self.shelf.win.show(false)
+        }
+    }
+    pub fn hide_shelf(&mut self) {
+        let s = &mut self.shelf;
+        s.generation = s.generation.wrapping_add(1);
+        s.dismiss_preview();
+        s.win.hide();
+        s.pressed = None;
+        s.click = None;
+        s.dropping = false;
+        s.reveal = None;
+        s.arrived = None;
+        s.focus = None;
+        for f in s.flights.drain(..) {
+            if let Some(n) = f.finish
+                && let Some(v) = self.floats.get(&n)
+                && !self.prefs.isolated
+            {
+                v.win.show(false)
+            }
+        }
+    }
+    pub fn render_shelf(&mut self) {
+        let p = self.prefs.clone();
+        let mut s = Scene::default();
+        let r = self.shelf.win.bounds();
+        let w = r.w;
+        let h = r.h;
+        let layout = self.shelf.layout(self.snap.shelf.len(), p.adaptive);
+        self.shelf.scroll = self.shelf.scroll.clamp(0., layout.overflow());
+        let mut load = vec![];
+        let rope: Vec<_> = (0..=120)
+            .map(|i| {
+                let x = w * i as f64 / 120.;
+                pt(x, h - layout.rope(x))
+            })
+            .collect();
+        s.shadow(BLACK.a(0.27), 3., -1.);
+        s.line(&rope, Color(0x8b8581, 0.79), 1.7);
+        s.pop();
+        s.line(&rope, WHITE.a(0.46), 0.7);
+        if self.snap.shelf.is_empty() {
+            let b = rect(0., 0., 330., 70.).at(pt(w / 2., h - 86.));
+            s.shadow(BLACK.a(0.25), 11., -4.);
+            s.tile(b, 20., Color(0x212936, 0.86), WHITE.a(0.42), 0.8);
+            s.pop();
+            s.icon(rect(b.x + 18., b.y + 20., 31., 31.), "viewfinder", WHITE);
+            s.text(
+                rect(b.x + 63., b.y + 35., 250., 22.),
+                p.l("点此框选截图", "Click to take a screenshot"),
+                14.,
+                0.37,
+                WHITE,
+            );
+            s.text(
+                rect(b.x + 63., b.y + 14., 250., 21.),
+                p.l(
+                    "也可以将图片或视频拖到这里",
+                    "Or drop images or videos here",
+                ),
+                12.,
+                0.12,
+                WHITE.a(0.74),
+            );
+            s.hit(b, Cmd::Shot, p.l("框选截图", "Take a screenshot"));
+        }
+        for (i, item) in self.snap.shelf.iter().enumerate() {
+            let x = layout.center_x(i);
+            if x < -85. || x > w + 85. {
+                continue;
+            }
+            let im = self.thumbs.get(&item.digest);
+            let size = im
+                .map(|i| {
+                    let z = i.size();
+                    pt(z.width, z.height)
+                })
+                .unwrap_or(pt(136., 90.));
+            let mut card = layout.card(i, h, size);
+            let focus = self.shelf.focus.as_deref() == Some(&item.id);
+            let hover = self
+                .shelf
+                .hover
+                .as_ref()
+                .is_some_and(|(k, _)| k == &item.id);
+            let copied = self
+                .shelf
+                .copied
+                .as_ref()
+                .is_some_and(|(k, _)| k == &item.id);
+            let arrival = self
+                .shelf
+                .arrived
+                .as_ref()
+                .filter(|(k, _)| k == &item.id)
+                .map(|(_, t)| t.elapsed().as_secs_f64());
+            let swing = arrival.map_or(0., |t| (t * 18.).sin() * 8. * (-t * 5.).exp());
+            if hover && !ui::reduce_motion() {
+                card = card.inset(-3.)
+            }
+            let tilt = (item.id.as_bytes()[0] % 7) as f64 - 3.;
+            let hinge = pt(x, card.top());
+            s.ops.push(draw::Paint::Rotate(
+                hinge,
+                if hover { 0. } else { tilt + swing },
+            ));
+            let line = if item.pinned {
+                GOLD
+            } else if focus || hover {
+                BLUE
+            } else {
+                WHITE.a(0.82)
+            };
+            s.shadow(BLACK.a(0.34), 13., -6.);
+            s.fill(card.inset(-3.), 15., Color(0xd4d9de, 0.94));
+            s.pop();
+            s.fill(card, 13., Color(0x454f65, 1.));
+            if let Some(im) = im {
+                s.image(card, im, 12.)
+            } else {
+                load.push(item.clone());
+                s.icon(
+                    rect(0., 0., 29., 29.).at(card.center()),
+                    if item.kind == Kind::Movie {
+                        "film"
+                    } else {
+                        "photo"
+                    },
+                    WHITE.a(0.7),
+                )
+            }
+            s.border(
+                card.inset(-1.8),
+                14.,
+                line,
+                if focus || item.pinned { 2.3 } else { 1. },
+            );
+            if item.kind == Kind::Movie {
+                let q = rect(0., 0., 35., 35.).at(card.center());
+                s.oval(q, BLACK.a(0.56), 0.);
+                s.icon(q.inset(9.), "play.fill", WHITE)
+            }
+            if item.pinned && card.w > 45. {
+                let b = rect(
+                    card.right() - card.w.min(62.),
+                    card.y + 3.,
+                    card.w.min(62.) - 4.,
+                    18.,
+                );
+                s.fill(b, 9., WHITE.a(0.81));
+                s.icon(rect(b.x + 6., b.y + 4., 10., 10.), "pin.fill", BLACK);
+                s.center(
+                    rect(b.x + 14., b.y, b.w - 16., 18.),
+                    p.l("已固定", "Pinned"),
+                    9.,
+                    0.36,
+                    BLACK,
+                )
+            }
+            if copied {
+                let b = rect(0., 0., 68., 23.).at(card.center());
+                s.fill(b, 11., BLACK.a(0.76));
+                s.center(b, p.l("已复制", "Copied"), 11., 0.4, WHITE)
+            }
+            let clip = rect(x - 4., hinge.y - 10., 8., 24.);
+            s.shadow(BLACK.a(0.5), 3., -2.);
+            s.tile(
+                clip,
+                3.,
+                if item.pinned {
+                    GOLD
+                } else {
+                    Color(0xc5c7ca, 1.)
+                },
+                BLACK.a(0.35),
+                0.8,
+            );
+            s.pop();
+            s.fill(clip.inset(2.), 2., WHITE.a(0.64));
+            s.pop();
+            s.hit(card.inset(-7.), Cmd::Media(item.id.clone()), &item.title);
+        }
+        let buttons = [
+            (
+                w - 45.,
+                "viewfinder",
+                Cmd::Shot,
+                p.l("框选截图", "Screenshot"),
+                true,
+            ),
+            (
+                w - 87.,
+                "plus",
+                Cmd::Import,
+                p.l("导入文件", "Import"),
+                true,
+            ),
+            (
+                w - 129.,
+                "arrow.uturn.backward",
+                Cmd::Undo,
+                p.l("撤销移除", "Undo removal"),
+                self.snap.can_undo,
+            ),
+            (
+                14.,
+                "chevron.left",
+                Cmd::Page(1),
+                p.l("向左", "Left"),
+                layout.overflow() - self.shelf.scroll > 0.5,
+            ),
+            (
+                56.,
+                "chevron.right",
+                Cmd::Page(-1),
+                p.l("向右", "Right"),
+                self.shelf.scroll > 0.5,
+            ),
+        ];
+        for (x, icon, cmd, tip, show) in buttons {
+            if !show {
+                continue;
+            }
+            let b = rect(x, 16., 31., 31.);
+            s.shadow(BLACK.a(0.32), 7., -2.);
+            s.oval(b, WHITE.a(0.95), 0.);
+            s.pop();
+            s.icon(b.inset(8.), icon, BLUE);
+            s.hit(b, cmd, tip)
+        }
+        if self.shelf.dropping {
+            s.tile(r.inset(4.), 23., BLUE.a(0.12), BLUE, 2.)
+        }
+        let targets = s.hits.iter().map(|(bounds, cmd, _)| match cmd {
+            Cmd::Media(_) => (bounds.inset(7.), true),
+            _ => (*bounds, false),
+        });
+        self.shelf.region = ShelfRegion::new(r, targets, self.shelf.top, layout.overflow() > 0.);
+        self.shelf.win.view.set(s);
+        for item in load {
+            self.load_thumbnail(item)
+        }
+    }
+    fn load_thumbnail(&mut self, item: Item) {
+        let digest = item.digest.clone();
+        if !self.thumbs.request(&digest) {
+            return;
+        }
+        self.queue(
+            false,
+            move |s| {
+                let file = s.library.path(&item.id)?;
+                match item.kind {
+                    Kind::Image => board::thumbnail(&fs::read(file)?, 360),
+                    Kind::Movie => movie::thumbnail(&file),
+                }
+            },
+            move |a, r| a.thumbnail_done(digest, r),
+        );
+    }
+    pub fn arrive(&mut self, key: &str, from: Option<Rect>) {
+        if !self.prefs.enabled || self.capturing {
+            return;
+        }
+        let Some(i) = self.snap.shelf.iter().position(|x| x.id == key) else {
+            return;
+        };
+        self.show_shelf(true);
+        let l = self
+            .shelf
+            .layout(self.snap.shelf.len(), self.prefs.adaptive);
+        let x = l.center_x(i);
+        if x < 80. || x > l.width - 80. {
+            self.shelf.scroll = (l.scroll + l.width / 2. - x).clamp(0., l.overflow())
+        }
+        if !ui::reduce_motion() {
+            self.shelf.arrived = Some((key.into(), Instant::now()))
+        }
+        self.render_shelf();
+        let key = key.to_owned();
+        let generation = self.shelf.generation;
+        if self.prefs.isolated || ui::reduce_motion() {
+            return;
+        }
+        self.after(70, move |a| a.arrival_flight(key, from, generation, 10));
+    }
+    fn arrival_flight(&mut self, key: String, source: Option<Rect>, generation: u64, retries: u8) {
+        if generation != self.shelf.generation || !self.shelf.win.visible() {
+            return;
+        }
+        let Some(i) = self.item(&key) else { return };
+        let Some(to) = self.shelf.card(&key) else {
+            return;
+        };
+        if let Some(im) = self.thumbs.get(&i.digest).cloned() {
+            self.fly(im, source.unwrap_or(to), to, source.is_none(), None)
+        } else if retries > 0 {
+            self.after(60, move |a| {
+                a.arrival_flight(key, source, generation, retries - 1)
+            })
+        }
+    }
+    pub fn fly(&mut self, im: R<NSImage>, from: Rect, to: Rect, fade: bool, finish: Option<u64>) {
+        let n = self.next();
+        let win = Window::new(Id::Flight(n), from);
+        win.panel.setAlphaValue(0.);
+        win.show(false);
+        self.shelf.flights.push(Flight {
+            win,
+            im,
+            from,
+            to,
+            fade,
+            start: Instant::now(),
+            finish,
+        })
+    }
+    pub fn tick_shelf(&mut self) {
+        self.shelf.flights.retain(|f| {
+            let t = (f.start.elapsed().as_secs_f64() / 0.36).min(1.);
+            let u = 1. - (1. - t).powi(3);
+            let mix = |a: f64, b: f64| a + u * (b - a);
+            let a = f.from;
+            let b = f.to;
+            let r = rect(mix(a.x, b.x), mix(a.y, b.y), mix(a.w, b.w), mix(a.h, b.h));
+            f.win.resize(r);
+            let mut s = Scene::default();
+            let size = f.im.size();
+            s.image(
+                rect(0., 0., r.w, r.h).fit(pt(size.width, size.height), true),
+                &f.im,
+                10.,
+            );
+            f.win.view.set(s);
+            f.win.panel.setAlphaValue(if f.fade {
+                (std::f64::consts::PI * t).sin() * 0.86
+            } else {
+                1.
+            });
+            if t >= 1.
+                && let Some(key) = f.finish
+                && let Some(floater) = self.floats.get(&key)
+            {
+                floater.win.show(false)
+            }
+            t < 1.
+        });
+        if self
+            .shelf
+            .click
+            .as_ref()
+            .is_some_and(|(_, t)| Instant::now() >= *t)
+            && let Some((key, _)) = self.shelf.click.take()
+            && let Err(e) = self.shelf_command(Cmd::MediaCopy(key))
+        {
+            self.error(e)
+        }
+        if !self.shelf.win.visible() {
+            return;
+        }
+        if self.shelf.arrived.is_some() {
+            if self
+                .shelf
+                .arrived
+                .as_ref()
+                .is_some_and(|(_, t)| t.elapsed().as_secs_f64() > 0.9)
+            {
+                self.shelf.arrived = None
+            }
+            self.render_shelf()
+        }
+        if self
+            .shelf
+            .copied
+            .as_ref()
+            .is_some_and(|(_, t)| t.elapsed().as_secs_f64() > 1.3)
+        {
+            self.shelf.copied = None;
+            self.render_shelf()
+        }
+        if let Some((Cmd::Media(k), _, time)) = &self.shelf.pressed
+            && time.elapsed() > Duration::from_millis(560)
+        {
+            let key = k.clone();
+            self.shelf.pressed = None;
+            self.shelf.click = None;
+            self.hide_shelf();
+            if let Err(e) = self.shelf_command(Cmd::Edit(key)) {
+                self.error(e)
+            }
+            return;
+        }
+        if self.shelf.dragged.is_some() || self.shelf.dropping {
+            return;
+        }
+        let local = self.shelf.win.local();
+        let pointer = rp(NSEvent::mouseLocation());
+        let hit = self.shelf.win.view.hit(local);
+        let over = self.shelf.region.keeps_open(local);
+        let receives = self.shelf.pressed.is_some()
+            || self.shelf.region.receives(local)
+            || (over && NSEvent::pressedMouseButtons() != 0);
+        if self.shelf.win.panel.ignoresMouseEvents() == receives {
+            self.shelf.win.panel.setIgnoresMouseEvents(!receives)
+        }
+        if over {
+            self.shelf.reveal = Some(Instant::now() + Duration::from_millis(350))
+        }
+        if !over
+            && self.shelf.click.is_none()
+            && self.shelf.reveal.is_none_or(|t| Instant::now() > t)
+            && self.shelf.pressed.is_none()
+        {
+            self.hide_shelf();
+            return;
+        }
+        let candidate = if let Some(Cmd::Media(k)) = hit
+            && over
+            && self.shelf.pressed.is_none()
+            && NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(np(pointer), 0, mt())
+                == self.shelf.win.panel.windowNumber()
+        {
+            Some(k)
+        } else {
+            None
+        };
+        if candidate.as_deref() != self.shelf.hover.as_ref().map(|(k, _)| k.as_str()) {
+            self.shelf.dismiss_preview();
+            self.shelf.hover = candidate.map(|k| (k, Instant::now()));
+            self.render_shelf();
+        }
+        if let Some((k, t)) = &self.shelf.hover
+            && self.shelf.preview_key.is_none()
+            && t.elapsed() >= Duration::from_millis(455)
+        {
+            let key = k.clone();
+            self.shelf.preview_key = Some(key.clone());
+            let Some(item) = self.item(&key) else { return };
+            if item.kind != Kind::Image {
+                return;
+            }
+            let digest = item.digest;
+            let k = key.clone();
+            self.queue(
+                false,
+                move |s| board::thumbnail(&fs::read(s.library.path(&k)?)?, 1600),
+                move |a, r| {
+                    if a.shelf.preview_key.as_ref() != Some(&key)
+                        || a.item(&key).is_none_or(|i| i.digest != digest)
+                        || !a.shelf.win.visible()
+                        || NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(
+                            NSEvent::mouseLocation(),
+                            0,
+                            mt(),
+                        ) != a.shelf.win.panel.windowNumber()
+                    {
+                        return;
+                    }
+                    if let Ok(data) = r
+                        && let Some(im) = board::image(&data)
+                        && let Some(anchor) = a.shelf.card(&key)
+                    {
+                        let size = im.size();
+                        let screen = rr(ui::active_screen().visibleFrame());
+                        if !anchor.contains(rp(NSEvent::mouseLocation())) {
+                            return;
+                        }
+                        if let Some(frame) =
+                            preview_rect(pt(size.width, size.height), anchor, screen)
+                        {
+                            let mut scene = Scene::default();
+                            scene.image(rect(0., 0., frame.w, frame.h), &im, 10.);
+                            a.shelf.preview.resize(frame);
+                            a.shelf.preview.view.set(scene);
+                            a.shelf.preview.show(false)
+                        }
+                    }
+                },
+            );
+        }
+    }
+}
+
+impl App {
+    pub fn shelf_input(&mut self, k: Mouse, p: Point, e: &NSEvent) -> Result<()> {
+        let hit = self.shelf.win.view.hit(p);
+        let pref = self.prefs.clone();
+        let l = |zh: &'static str, en: &'static str| pref.l(zh, en);
+        match k {
+            Mouse::Down => {
+                self.shelf.dismiss_preview();
+                self.shelf.win.panel.makeKeyWindow();
+                self.shelf
+                    .win
+                    .panel
+                    .makeFirstResponder(Some(&self.shelf.win.view));
+                if let Some(Cmd::Media(ref key)) = hit {
+                    self.shelf.focus = Some(key.clone());
+                    if e.clickCount() >= 2 {
+                        self.shelf.click = None
+                    }
+                }
+                self.shelf.pressed = hit.map(|cmd| (cmd, p, Instant::now()));
+                self.render_shelf();
+            }
+            Mouse::Up => {
+                if let Some((cmd, _, _)) = self.shelf.pressed.take()
+                    && hit.as_ref() == Some(&cmd)
+                {
+                    match cmd {
+                        Cmd::Media(key) => {
+                            if e.clickCount() > 1 {
+                                self.shelf.click = None;
+                                self.shelf_command(Cmd::Open(key))?
+                            } else {
+                                self.shelf.click = Some((
+                                    key,
+                                    Instant::now()
+                                        + Duration::from_secs_f64(
+                                            NSEvent::doubleClickInterval().min(0.44),
+                                        ),
+                                ))
+                            }
+                        }
+                        _ => self.command(Id::Shelf, cmd)?,
+                    }
+                }
+            }
+            Mouse::Right => {
+                if let Some(Cmd::Media(key)) = hit
+                    && let Some(item) = self.item(&key)
+                {
+                    self.shelf.dismiss_preview();
+                    self.shelf.pressed = None;
+                    self.shelf.click = None;
+                    self.shelf.focus = Some(key.clone());
+                    self.render_shelf();
+                    self.menu(
+                        Id::Shelf,
+                        vec![
+                            (l("复制", "Copy"), Cmd::MediaCopy(key.clone())),
+                            (
+                                l("悬浮参考", "Float above windows"),
+                                Cmd::Float(key.clone()),
+                            ),
+                            (
+                                if item.kind == Kind::Image {
+                                    l("编辑…", "Edit…")
+                                } else {
+                                    l("播放与裁剪…", "Play and trim…")
+                                },
+                                Cmd::Edit(key.clone()),
+                            ),
+                            (l("打开", "Open"), Cmd::Open(key.clone())),
+                            (l("另存为…", "Save as…"), Cmd::Export(key.clone())),
+                            (
+                                if item.pinned {
+                                    l("取消固定", "Unpin")
+                                } else {
+                                    l("固定", "Pin")
+                                },
+                                Cmd::MediaPin(key.clone()),
+                            ),
+                            ("", Cmd::Noop),
+                            (
+                                l("移除此项", "Remove this item"),
+                                Cmd::Remove(key.clone(), Remove::One),
+                            ),
+                            (
+                                l("移除左侧所有项目", "Remove all to the left"),
+                                Cmd::Remove(key.clone(), Remove::Left),
+                            ),
+                            (
+                                l("移除右侧所有项目", "Remove all to the right"),
+                                Cmd::Remove(key, Remove::Right),
+                            ),
+                            (
+                                l("撤销移除", "Undo removal"),
+                                if self.snap.can_undo {
+                                    Cmd::Undo
+                                } else {
+                                    Cmd::Noop
+                                },
+                            ),
+                        ],
+                        Some(rp(NSEvent::mouseLocation())),
+                    );
+                }
+            }
+            Mouse::Scroll => {
+                let x = e.scrollingDeltaX();
+                let y = e.scrollingDeltaY();
+                let d = if x.abs() > y.abs() { x } else { y };
+                self.shelf.dismiss_preview();
+                self.shelf.scroll += d * if e.hasPreciseScrollingDeltas() {
+                    1.0
+                } else {
+                    34.
+                };
+                self.render_shelf()
+            }
+            Mouse::Drag => {
+                if let Some((Cmd::Media(key), start, _)) = &self.shelf.pressed
+                    && start.distance(p) > 4.
+                {
+                    let key = key.clone();
+                    self.shelf.pressed = None;
+                    self.shelf.click = None;
+                    let item = self.item(&key).ok_or("Unknown item")?;
+                    let source = self.media_path(&item);
+                    if !source.symlink_metadata()?.is_file() {
+                        return Err("Invalid source".into());
+                    }
+                    let dir = std::env::temp_dir().join(format!("Pastes-Drag-{}", pastes::id()));
+                    pastes::ensure_private_folder(&dir)?;
+                    let copy = dir.join(item.export_name());
+                    fs::copy(&source, &copy)?;
+                    let image = self.thumbs.get(&item.digest).cloned().unwrap_or_else(|| {
+                        NSWorkspace::sharedWorkspace().iconForFile(&ns(&copy.to_string_lossy()))
+                    });
+                    let frame = self
+                        .shelf
+                        .win
+                        .view
+                        .rect(&Cmd::Media(key.clone()))
+                        .unwrap_or(rect(p.x - 40., p.y - 40., 80., 80.));
+                    self.shelf.dragged = Some((key, copy.clone()));
+                    self.shelf.win.view.drag_copy(&copy, frame, &image, e);
+                }
+            }
+            Mouse::Move => {}
+        }
+        Ok(())
+    }
+    pub fn dragged(&mut self, op: NSDragOperation) {
+        let Some((key, file)) = self.shelf.dragged.take() else {
+            return;
+        };
+        if let Some(temp) = file.parent().map(Path::to_owned) {
+            self.after(600000, move |_| {
+                let _ = fs::remove_dir_all(temp);
+            })
+        }
+        if op.contains(NSDragOperation::Delete) {
+            match NSFileManager::defaultManager()
+                .trashItemAtURL_resultingItemURL_error(&url(&file), None)
+            {
+                Ok(()) => self.edit_data(move |s| s.library.remove(&key, Remove::One)),
+                Err(e) => self.note(e.localizedDescription().to_string()),
+            }
+        } else if op.contains(NSDragOperation::Move) {
+            self.confirm_move(file, key, 10)
+        }
+    }
+    fn confirm_move(&mut self, file: PathBuf, key: String, n: u8) {
+        if matches!(file.try_exists(), Ok(false)) {
+            self.edit_data(move |s| s.library.remove(&key, Remove::One))
+        } else if n > 0 {
+            self.after(300, move |a| a.confirm_move(file, key, n - 1))
+        }
+    }
+    pub fn shelf_command(&mut self, cmd: Cmd) -> Result<()> {
+        self.shelf.dismiss_preview();
+        match cmd {
+            Cmd::MediaCopy(key) => {
+                let item = self.item(&key).ok_or("Unknown shelf item")?;
+                let file = self.media_path(&item);
+                if !file.symlink_metadata()?.is_file() {
+                    return Err("Invalid file".into());
+                }
+                self.focus.cancel();
+                if item.kind == Kind::Image {
+                    let request = self.board.request();
+                    let id = key.clone();
+                    self.queue(
+                        false,
+                        move |s| {
+                            board::Prepared::new(Payload::Image(fs::read(s.library.path(&id)?)?))
+                        },
+                        move |a, r| match a.board.commit(request, r) {
+                            Ok(Some(_)) => {
+                                a.shelf.copied = Some((key, Instant::now()));
+                                a.render_shelf()
+                            }
+                            Ok(None) => (),
+                            Err(e) => a.error(e),
+                        },
+                    );
+                } else {
+                    self.board.copy_file(&file)?;
+                    self.shelf.copied = Some((key, Instant::now()));
+                    self.render_shelf()
+                }
+            }
+            Cmd::Page(direction) => {
+                self.shelf.scroll += direction as f64 * (self.shelf.win.frame().w - 200.).max(174.);
+                self.render_shelf()
+            }
+            Cmd::MediaPin(key) => self.edit_data(move |s| s.library.pin(&key)),
+            Cmd::Remove(key, side) => {
+                self.shelf.focus = None;
+                self.edit_data(move |s| s.library.remove(&key, side))
+            }
+            Cmd::Undo => self.edit_data(|s| s.library.undo()),
+            Cmd::Open(key) => {
+                let item = self.item(&key).ok_or("Unknown item")?;
+                let file = self.media_path(&item);
+                if !file.symlink_metadata()?.is_file()
+                    || !NSWorkspace::sharedWorkspace().openURL(&url(&file))
+                {
+                    return Err("Unable to open item".into());
+                }
+                self.hide_shelf()
+            }
+            Cmd::Export(key) => {
+                let item = self.item(&key).ok_or("Unknown item")?;
+                self.hide_shelf();
+                if let Some(dest) = system::destination(&item.export_name()) {
+                    if !self.external_destination(&dest) {
+                        return Err("Choose a folder outside the managed library".into());
+                    }
+                    self.queue(
+                        false,
+                        move |s| {
+                            let source = s.library.path(&key)?;
+                            pastes::atomic_replace(&dest, |f| {
+                                std::io::copy(&mut fs::File::open(source)?, f)?;
+                                Ok(())
+                            })
+                        },
+                        |a, r| {
+                            if let Err(e) = r {
+                                a.error(e)
+                            }
+                        },
+                    )
+                }
+            }
+            Cmd::Float(key) => self.float_shelf(&key)?,
+            Cmd::Edit(key) => {
+                let item = self.item(&key).ok_or("Unknown item")?;
+                let file = self.media_path(&item);
+                self.hide_shelf();
+                if !file.symlink_metadata()?.is_file() {
+                    return Err("Invalid file".into());
+                }
+                if item.kind == Kind::Movie {
+                    self.open_movie(&file, false)?
+                } else {
+                    self.edit_image(fs::read(&file)?, editor::Source::Shelf(item))?
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    pub fn import_files(&mut self, paths: Vec<PathBuf>, pin: bool) {
+        if paths.is_empty() {
+            return;
+        }
+        self.enable_shelf();
+        for file in paths {
+            self.import_file(file, pin, None, false)
+        }
+    }
+    pub fn import_file(
+        &mut self,
+        file: PathBuf,
+        pin: bool,
+        watched: Option<(SystemTime, Stamp)>,
+        temporary: bool,
+    ) {
+        let limit = self.prefs.history;
+        let src = file.clone();
+        let presentation_epoch = self.presentation_epoch;
+        self.queue(
+            true,
+            move |s| {
+                if !file.symlink_metadata()?.is_file() {
+                    return Err("Not a regular media file".into());
+                }
+                let title = file
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                if movie_path(&file) {
+                    if !movie::playable(&file) {
+                        return Err("Unsupported video".into());
+                    }
+                    s.library.import_movie(&file, pin)
+                } else if image_path(&file) {
+                    let bytes = board::png(&fs::read(&file)?)?;
+                    s.save_image(&bytes, &title, Target::Copy, pin, limit)
+                } else {
+                    Err("Unsupported media type".into())
+                }
+            },
+            move |a, r| {
+                if temporary {
+                    let _ = fs::remove_file(&src);
+                }
+                match r {
+                    Ok(k) => {
+                        if let Some((start, stamp)) = watched
+                            && let Some((_, t, tracker)) = &mut a.watch
+                            && *t == start
+                        {
+                            tracker.ack(src, stamp)
+                        }
+                        if presentation_epoch == a.presentation_epoch {
+                            a.arrive(&k, None)
+                        }
+                    }
+                    Err(e) => {
+                        if watched.is_some() {
+                            a.note(e.to_string())
+                        } else {
+                            a.error(e)
+                        }
+                    }
+                }
+            },
+        );
+    }
+    pub fn scan(&mut self) {
+        if !self.prefs.enabled
+            || !self.prefs.watch
+            || self.prefs.isolated
+            || self.snap.library_error.is_some()
+        {
+            self.watch = None;
+            return;
+        }
+        if self.watching {
+            return;
+        }
+        let Some(dir) = system::screenshot_folder() else {
+            return;
+        };
+        if self
+            .watch
+            .as_ref()
+            .is_none_or(|(folder, _, _)| folder != &dir)
+        {
+            self.watch = Some((dir.clone(), SystemTime::now(), Tracker::default()))
+        }
+        let since = self.watch.as_ref().unwrap().1;
+        self.watching = true;
+        let legacy = self.folder.join("CaptureInbox");
+        self.queue(
+            false,
+            move |_| watcher::scan(&dir, since, &legacy),
+            move |a, r| {
+                a.watching = false;
+                if !a.prefs.enabled || !a.prefs.watch {
+                    return;
+                }
+                let Some((_, start, tracker)) = &mut a.watch else {
+                    return;
+                };
+                if *start != since {
+                    return;
+                }
+                match r {
+                    Ok(files) => {
+                        for (file, stamp) in tracker.scan(files) {
+                            a.import_file(file, false, Some((since, stamp)), false)
+                        }
+                    }
+                    Err(e) => a.note(e.to_string()),
+                }
+            },
+        );
+    }
+}

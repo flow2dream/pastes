@@ -1,0 +1,158 @@
+//! Native macOS frontend. All view state is confined to the AppKit thread.
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::Retained as R,
+    runtime::{AnyObject, ProtocolObject},
+    sel,
+};
+use objc2_app_kit::*;
+use objc2_foundation::*;
+use pastes::{Result, geometry::*, history::Payload, policy::*};
+use std::path::{Path, PathBuf};
+mod board;
+mod hotkeys;
+mod source;
+fn mt() -> MainThreadMarker {
+    MainThreadMarker::new().expect("AppKit main thread")
+}
+fn ns(s: &str) -> R<NSString> {
+    NSString::from_str(s)
+}
+fn url(path: &Path) -> R<NSURL> {
+    NSURL::fileURLWithPath(&ns(&path.to_string_lossy()))
+}
+fn path(url: &NSURL) -> Option<PathBuf> {
+    if !url.isFileURL() {
+        return None;
+    }
+    url.path().map(|s| PathBuf::from(s.to_string()))
+}
+fn nr(r: Rect) -> NSRect {
+    NSRect::new(NSPoint::new(r.x, r.y), NSSize::new(r.w, r.h))
+}
+fn rr(r: NSRect) -> Rect {
+    rect(r.origin.x, r.origin.y, r.size.width, r.size.height)
+}
+fn np(p: Point) -> NSPoint {
+    NSPoint::new(p.x, p.y)
+}
+fn rp(p: NSPoint) -> Point {
+    pt(p.x, p.y)
+}
+fn hotkey_pressed(serial: u32) {
+    dispatch(Event::Shortcut(serial))
+}
+mod diagnostics;
+mod trace;
+pub fn run() -> Result<()> {
+    let mode = std::env::args_os().nth(1);
+    let mode = mode.as_deref().and_then(|s| s.to_str());
+    if matches!(mode, Some("--version" | "-V")) {
+        println!("Pastes {} (Rust)", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if matches!(mode, Some("--help" | "-h")) {
+        println!(
+            "Pastes — macOS menu bar clipboard and capture shelf\n\n  pastes                     Run the menu bar app\n  pastes --self-test [DIR]   Run offline checks and render sample panels\n  pastes --integration-test  Test the isolated AppKit event loop\n  pastes --version           Print the version"
+        );
+        return Ok(());
+    }
+    if mode == Some("--dev-iconset") {
+        let src = std::env::args_os().nth(2).ok_or("Missing icon directory")?;
+        let dest = std::env::args_os().nth(3).ok_or("Missing staging path")?;
+        return diagnostics::dev_iconset(Path::new(&src), Path::new(&dest));
+    } else if mode == Some("--self-test") {
+        let app = NSApplication::sharedApplication(mt());
+        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        system::Updater::verify_bundle()?;
+        hotkeys::check()?;
+        board::check()?;
+        let dir = std::env::args_os()
+            .nth(2)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join(pastes::id()));
+        diagnostics::panels(&dir)?;
+        diagnostics::app(&dir)?;
+        println!("Pastes checks passed. {}", dir.display());
+    } else {
+        runtime::run(mode == Some("--integration-test"))
+    }
+    Ok(())
+}
+mod draw;
+use draw::{BLACK, BLUE, Color, GOLD, RED, Scene, Theme, WHITE};
+#[derive(Debug, Clone, PartialEq)]
+enum Cmd {
+    History,
+    Settings,
+    Shelf,
+    Shot,
+    Quit,
+    Close,
+    KeepPanel,
+    Clear,
+    Paste(String),
+    PinHistory(String),
+    DeleteHistory(String),
+    CopyHistory(String),
+    ClearSearch,
+    Toggle(&'static str),
+    Record(usize),
+    SetHistory,
+    SetShelf,
+    Import,
+    Purge,
+    AutoPaste,
+    Login,
+    Update,
+    Language,
+    ResetKeys,
+    AutoUpdate,
+    Page(i32),
+    Media(String),
+    MediaCopy(String),
+    Float(String),
+    MediaPin(String),
+    Remove(String, pastes::library::Remove),
+    Open(String),
+    Edit(String),
+    Export(String),
+    Undo,
+    Return,
+    Destroy,
+    CopyFloat,
+    EditFloat,
+    Tool(usize),
+    Swatch(usize),
+    Size(usize),
+    Finish,
+    Save,
+    SaveCopy,
+    Hold,
+    Reselect,
+    Delete,
+    Redo,
+    Trim,
+    LogShow,
+    LogClear,
+    LogCopy,
+    Noop,
+}
+mod ui;
+use ui::{Event, Id, Mouse, Window};
+mod runtime;
+use runtime::dispatch;
+mod app;
+use app::App;
+mod system;
+use system::Prefs;
+mod panels;
+mod shelf;
+use shelf::Shelf;
+mod floating;
+use floating::Float;
+mod movie;
+use movie::Movie;
+mod editor;
+use editor::Editor;
+mod capture;

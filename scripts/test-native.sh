@@ -1,0 +1,38 @@
+#!/bin/bash
+set -euo pipefail
+if [[ $# != 1 ]]; then echo 'Usage: scripts/test-native.sh <path to .app>' >&2; exit 2; fi
+app="$1"
+bin="$app/Contents/MacOS/pastes"
+/usr/bin/codesign --verify --deep --strict "$app"
+plist="$app/Contents/Info.plist"
+case "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$plist")" in
+    com.pastes.app.pastes.dev)
+        test ! -e "$app/Contents/Frameworks/Sparkle.framework"
+        test "$(/usr/bin/plutil -extract SUEnableAutomaticChecks raw "$plist")" = false ;;
+    com.pastes.app.pastes)
+        test -f "$app/Contents/Frameworks/Sparkle.framework/Sparkle"
+        test -s "$app/Contents/Resources/Sparkle-LICENSE.txt"
+        test "$(/usr/bin/plutil -extract SUEnableAutomaticChecks raw "$plist")" = true ;;
+    *) echo 'Unexpected bundle identifier' >&2; exit 1 ;;
+esac
+test "$(/usr/bin/plutil -extract NSServices.0.NSMessage raw "$plist")" = addToCaptureShelf
+test "$(/usr/bin/plutil -extract LSUIElement raw "$plist")" = true
+test -s "$app/Contents/Resources/AppIcon.icns"
+test -s "$app/Contents/Resources/DEPENDENCY_LICENSES.txt"
+test "$(/usr/bin/plutil -extract LSMinimumSystemVersion raw "$plist")" = 26.0
+version="$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$plist")"
+test "$("$bin" --version)" = "Pastes $version (Rust)"
+/usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$bin"
+/usr/bin/otool -l "$bin" | /usr/bin/awk '$1 == "minos" && $2 == "26.0" { ok = 1 } END { exit !ok }'
+work="$(mktemp -d "${TMPDIR:-/tmp}/Pastes-tests.XXXXXXXX")"
+trap 'rm -rf "$work"' EXIT
+# Even an opted-in debug launch environment must have no effect on the two
+# isolated modes. A real debug launch would reject this invalid board name.
+export PASTES_DEBUG_PASTE=1 PASTES_DEBUG_PASTEBOARD='invalid/name'
+export PASTES_DEBUG_DATA_DIRECTORY="$work/should-not-exist" PASTES_ZOOM_TRACE=1
+"$bin" --integration-test
+"$bin" --self-test "$work/previews"
+test ! -e "$PASTES_DEBUG_DATA_DIRECTORY"
+for preview in history dark settings settings-en search shortcuts shelf screenshot annotation-editor annotated floating; do
+    test -s "$work/previews/$preview.png"
+done

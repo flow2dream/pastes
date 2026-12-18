@@ -1,0 +1,591 @@
+//! Explicitly isolated smoke checks. Uses a unique pasteboard and synthetic data only.
+use super::*;
+use pastes::{history::Summary, storage::Snapshot};
+pub fn panels(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let app = NSApplication::sharedApplication(mt());
+    let saved = app.appearance();
+    let light = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua });
+    let dark = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua });
+    app.setAppearance(light.as_deref());
+    let mut p = Prefs::load(true);
+    trace::check(&p)?;
+    let mut h = panels::HistoryPanel::new();
+    let mut settings = panels::Settings::new();
+    let mut snap = Snapshot::default();
+    for (i, message) in [
+        "把常用文字留在这里",
+        "Project notes\nAnnotate, copy and keep references close.",
+        "https://github.com/flow2dream/pastes",
+        "设计稿核对\n确认截图尺寸与导出的像素一致。",
+        "Rust · AppKit",
+    ]
+    .iter()
+    .enumerate()
+    {
+        snap.history.push(Summary {
+            id: pastes::id(),
+            content: message.to_string(),
+            image: false,
+            rich: i == 3,
+            pinned: i == 0,
+            timestamp: 1725315180.,
+        })
+    }
+    h.render(&p, &snap, &Default::default(), "");
+    h.win.snapshot(&dir.join("history.png"))?;
+    settings.render(&p, None, "");
+    settings.win.snapshot(&dir.join("settings.png"))?;
+    app.setAppearance(dark.as_deref());
+    assert!(Theme::current().dark);
+    h.render(&p, &snap, &Default::default(), "");
+    h.win.snapshot(&dir.join("dark.png"))?;
+    p.en = true;
+    settings.render(&p, None, "");
+    settings.win.snapshot(&dir.join("settings-en.png"))?;
+    h.search.setStringValue(&ns("pRoJeCt"));
+    h.check_query();
+    h.render(&p, &snap, &Default::default(), "");
+    assert_eq!(h.first, snap.history.get(1).map(|x| x.id.clone()));
+    h.win.snapshot(&dir.join("search.png"))?;
+    settings.scroll = 1200.;
+    settings.render(&p, None, "");
+    settings.win.snapshot(&dir.join("shortcuts.png"))?;
+    app.setAppearance(saved.as_deref());
+    h.search.setStringValue(&ns(""));
+    h.check_query();
+    snap.history = (0..10_000)
+        .map(|i| Summary {
+            id: format!("Row-{i}"),
+            content: format!("历史 {i}"),
+            image: true,
+            rich: false,
+            pinned: i < 40,
+            timestamp: 1725315180.,
+        })
+        .collect();
+    h.invalidate();
+    let mut thumbs = panels::Thumbs::default();
+    let im = board::image(include_bytes!(
+        "../../assets/AppIcon.iconset/icon_32x32.png"
+    ))
+    .unwrap();
+    for index in (0..230).chain([6100, 9999]) {
+        h.scroll = index as f64 * 80.;
+        h.render(&p, &snap, &thumbs, "");
+        assert!(h.missing.len() <= 7);
+        for id in &h.missing {
+            assert!(thumbs.request(id));
+            assert!(!thumbs.request(id));
+            thumbs.finish(id.clone(), Some(im.clone()));
+        }
+    }
+    assert!(thumbs.get("Row-9999").is_some() && thumbs.get("Row-0").is_none());
+    h.render(&p, &snap, &thumbs, "");
+    assert!(h.missing.is_empty());
+    assert!(h.win.view.rect(&Cmd::Paste("Row-9999".into())).is_some());
+    assert!(thumbs.request("bad"));
+    thumbs.finish("bad".into(), None);
+    assert!(!thumbs.request("bad"));
+    p.enabled = true;
+    h.render(&p, &snap, &thumbs, "");
+    assert!(h.first.is_none());
+    p.hide = false;
+    h.search.setStringValue(&ns("历史 8001"));
+    h.check_query();
+    h.render(&p, &snap, &thumbs, "");
+    assert_eq!(h.first.as_deref(), Some("Row-8001"));
+    println!(
+        "10,000-row history: virtual scrolling, image visibility, cache eviction and search passed"
+    );
+    Ok(())
+}
+
+use pastes::{
+    annotation::Tool,
+    library::{Remove, Target},
+};
+use std::time::{Duration, Instant};
+struct Temp(PathBuf);
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+fn drain(a: &mut App) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while a.pending > 0 {
+        a.tick();
+        if Instant::now() > deadline {
+            return Err("Storage did not finish".into());
+        }
+        std::thread::sleep(Duration::from_millis(8))
+    }
+    Ok(())
+}
+fn make_image(w: f64, h: f64, color: Color, caption: &str) -> Result<Vec<u8>> {
+    let mut s = Scene::default();
+    let b = rect(0., 0., w, h);
+    s.fill(b, 0., color);
+    s.oval(
+        rect(w * 0.36, h * 0.23, w * 0.74, w * 0.74),
+        WHITE.a(0.12),
+        0.,
+    );
+    s.oval(
+        rect(w * 0.56, -h * 0.58, w * 0.8, w * 0.8),
+        BLACK.a(0.08),
+        0.,
+    );
+    s.center(
+        rect(w * 0.085, h * 0.41, w * 0.83, h * 0.18),
+        caption,
+        (w * 0.085).min(60.),
+        0.54,
+        WHITE,
+    );
+    editor::raster(b.size(), &s)
+}
+pub fn app(dir: &Path) -> Result<()> {
+    let root = Temp(std::env::temp_dir().join(format!("Pastes-Checks-{}", pastes::id())));
+    let mut a = App::start(runtime::Hub::create(), true, Some(root.0.join("data")))?;
+    let pb = &a.board.raw;
+    pb.clearContents();
+    pb.setString_forType(&ns("第一条记录"), &ns("public.utf8-plain-text"));
+    std::thread::sleep(Duration::from_millis(485));
+    a.tick();
+    drain(&mut a)?;
+    assert_eq!(a.snap.history[0].content, "第一条记录");
+    let first = a.snap.history[0].id.clone();
+    a.command(Id::History, Cmd::PinHistory(first.clone()))?;
+    drain(&mut a)?;
+    assert!(a.snap.history[0].pinned);
+    // A newer edit to the clipboard wins, even when the SQLite read has completed
+    // and the callback is already in the reply queue.
+    a.command(Id::History, Cmd::Paste(first.clone()))?;
+    a.board.raw.clearContents();
+    a.board
+        .raw
+        .setString_forType(&ns("Newer"), &ns("public.utf8-plain-text"));
+    let external = a.board.raw.changeCount();
+    drain(&mut a)?;
+    assert_eq!(a.board.raw.changeCount(), external);
+    assert_eq!(
+        a.board
+            .raw
+            .stringForType(&ns("public.utf8-plain-text"))
+            .unwrap()
+            .to_string(),
+        "Newer"
+    );
+    a.command(Id::History, Cmd::Paste(first.clone()))?;
+    a.event(Event::Space)?;
+    drain(&mut a)?;
+    assert_eq!(a.board.raw.changeCount(), external);
+    a.command(Id::History, Cmd::CopyHistory(first.clone()))?;
+    a.command(Id::History, Cmd::CopyHistory(first))?;
+    drain(&mut a)?;
+    assert_eq!(
+        a.board
+            .raw
+            .stringForType(&ns("public.utf8-plain-text"))
+            .unwrap()
+            .to_string(),
+        "第一条记录"
+    );
+    assert!(a.board.poll().is_none());
+    println!("Newer clipboard data and cancellation during an asynchronous history read passed");
+    let data = make_image(1600., 1000., Color(0x345b8b, 1.), "Capture your next idea")?;
+    let thumb = board::thumbnail(&data, 120)?;
+    let t = board::decode(&thumb)?;
+    assert_eq!((t.pixelsWide(), t.pixelsHigh()), (120, 75));
+    let frames = vec![capture::Frame {
+        rect: rect(-800., 0., 800., 500.),
+        bitmap: board::decode(&data)?,
+    }];
+    a.frozen(capture::Capture::simulated(frames)?)?;
+    let n = *a.editors.keys().next().unwrap();
+    let editor = a.editors.get_mut(&n).unwrap();
+    editor.selection = Some(rect(110., 138., 570., 298.));
+    editor.render(&a.prefs);
+    editor.win.snapshot(&dir.join("screenshot.png"))?;
+    let (png, bounds) = editor.output()?;
+    let b = board::decode(&png)?;
+    assert_eq!((b.pixelsWide(), b.pixelsHigh()), (1140, 596));
+    assert_eq!(bounds, rect(-690., 138., 570., 298.));
+    let d = &mut editor.doc;
+    d.tool = Tool::Arrow;
+    d.begin(pt(1170., 328.), 2.);
+    d.update(pt(864., 416.));
+    d.finish();
+    d.tool = Tool::Rectangle;
+    d.begin(pt(452., 428.), 1.);
+    d.update(pt(1138., 570.));
+    d.finish();
+    d.undo();
+    d.redo();
+    d.tool = Tool::Select;
+    d.selected = Some(1);
+    editor.render(&a.prefs);
+    editor.win.snapshot(&dir.join("annotation-editor.png"))?;
+    let (marked, _) = editor.output()?;
+    assert_ne!(marked, png);
+    pastes::atomic_write(&dir.join("annotated.png"), &marked)?;
+    let before = a.board.raw.changeCount();
+    a.editor_command(n, Cmd::Hold)?;
+    assert!(a.snap.shelf.is_empty());
+    assert_eq!(before, a.board.raw.changeCount());
+    let f = *a.floats.keys().next().unwrap();
+    a.floats[&f].win.snapshot(&dir.join("floating.png"))?;
+    // A directory in place of the manifest deterministically fails the commit.
+    // The same held window must stay editable and retry without duplicates.
+    let manifest = a.folder.join("CaptureLibrary/library.json");
+    std::fs::create_dir(&manifest)?;
+    a.float_command(f, Cmd::Return)?;
+    drain(&mut a)?;
+    assert!(!a.floats[&f].closing);
+    assert!(a.snap.shelf.is_empty());
+    assert_eq!(a.snap.history.len(), 1);
+    std::fs::remove_dir(&manifest)?;
+    a.float_command(f, Cmd::Return)?;
+    drain(&mut a)?;
+    assert!(a.floats.is_empty());
+    assert_eq!(a.snap.shelf.len(), 1);
+    assert_eq!(a.board.raw.changeCount(), before);
+    let k = a.snap.shelf[0].id.clone();
+    a.float_shelf(&k)?;
+    drain(&mut a)?;
+    assert!(a.snap.shelf.is_empty());
+    let f = *a.floats.keys().next().unwrap();
+    a.float_command(f, Cmd::Return)?;
+    drain(&mut a)?;
+    assert_eq!(a.snap.shelf[0].id, k);
+    assert_eq!(a.snap.history.len(), 2);
+    a.shelf_command(Cmd::Remove(k.clone(), Remove::One))?;
+    drain(&mut a)?;
+    assert!(a.snap.shelf.is_empty());
+    a.shelf_command(Cmd::Undo)?;
+    drain(&mut a)?;
+    // Edit an existing floating item and verify the same item gets the new pixels.
+    a.float_shelf(&k)?;
+    drain(&mut a)?;
+    let f = *a.floats.keys().next().unwrap();
+    a.float_command(f, Cmd::EditFloat)?;
+    let e = *a.editors.keys().next().unwrap();
+    a.editors
+        .get_mut(&e)
+        .unwrap()
+        .doc
+        .add_text(pt(100., 100.), "Latest".into(), 44.);
+    let expected = a.editors[&e].output()?.0;
+    assert_ne!(a.floats[&f].data, expected);
+    a.editor_command(e, Cmd::Finish)?;
+    assert_eq!(a.floats[&f].data, expected);
+    a.float_command(f, Cmd::Return)?;
+    drain(&mut a)?;
+    assert_eq!(a.snap.shelf[0].id, k);
+    assert_eq!(std::fs::read(a.media_path(&a.snap.shelf[0]))?, expected);
+    assert_eq!(a.board.raw.changeCount(), before);
+    a.shelf_command(Cmd::MediaCopy(k.clone()))?;
+    drain(&mut a)?;
+    assert_eq!(
+        a.board.raw.dataForType(&ns("public.png")).unwrap().to_vec(),
+        expected
+    );
+    assert!(a.board.poll().is_none());
+    a.float_shelf(&k)?;
+    drain(&mut a)?;
+    let f = *a.floats.keys().next().unwrap();
+    a.float_command(f, Cmd::Destroy)?;
+    drain(&mut a)?;
+    assert!(a.floats.is_empty() && a.snap.shelf.is_empty());
+    assert!(a.snap.can_undo);
+    println!(
+        "Floating image retry, edit, return with latest pixels, async shelf copy and destroy passed"
+    );
+    for (i, c) in [0x009fb4, 0x694bd6, 0xe98525, 0xfa2953, 0x007de9]
+        .into_iter()
+        .enumerate()
+    {
+        let bytes = make_image(
+            if i == 1 { 240. } else { 640. },
+            390.,
+            Color(c, 1.),
+            &format!("Ref {:02}", i + 1),
+        )?;
+        a.queue(
+            true,
+            move |s| s.save_image(&bytes, "Reference", Target::Copy, i == 0, 20),
+            |_, r| {
+                r.unwrap();
+            },
+        );
+    }
+    drain(&mut a)?;
+    assert_eq!(a.snap.shelf.len(), 5);
+    a.shelf.position(rect(0., 0., 1110., 900.));
+    a.render_shelf();
+    drain(&mut a)?;
+    a.render_shelf();
+    a.shelf.win.snapshot(&dir.join("shelf.png"))?;
+    a.frozen(vec![capture::Frame {
+        rect: rect(0., 0., 800., 500.),
+        bitmap: board::decode(&data)?,
+    }])?;
+    let n = *a.editors.keys().next().unwrap();
+    a.editors.get_mut(&n).unwrap().selection = Some(rect(45., 30., 380., 220.));
+    a.editor_command(n, Cmd::Finish)?;
+    drain(&mut a)?;
+    assert!(a.editors.is_empty());
+    assert_eq!(a.snap.shelf.len(), 6);
+    assert!(a.board.raw.dataForType(&ns("public.png")).is_some());
+    assert!(a.board.poll().is_none());
+    // A cancelled or failed Save As keeps the editor. A successful save is file-only.
+    let image_count = a.snap.history.len();
+    let board_count = a.board.raw.changeCount();
+    a.frozen(capture::Capture::simulated(vec![
+        capture::Frame {
+            rect: rect(-1600., 0., 1600., 1000.),
+            bitmap: board::decode(&data)?,
+        },
+        capture::Frame {
+            rect: rect(0., 0., 800., 500.),
+            bitmap: board::decode(&data)?,
+        },
+    ])?)?;
+    let n = *a
+        .editors
+        .iter()
+        .find(|(_, ed)| ed.area.w == 1600.)
+        .unwrap()
+        .0;
+    let e = a.editors.get_mut(&n).unwrap();
+    e.selection = Some(rect(12., 40., 320., 180.));
+    let expected = e.output()?.0;
+    a.editor_action(n, Cmd::Save, |_| None)?;
+    assert_eq!(a.editors.len(), 2);
+    let forbidden = a.folder.join("clipboard.sqlite");
+    assert!(a.editor_action(n, Cmd::Save, |_| Some(forbidden)).is_err());
+    assert!(a.capturing);
+    let dest = root.0.join("Only-file.png");
+    a.editor_action(n, Cmd::Save, |_| Some(dest.clone()))?;
+    assert_eq!(std::fs::read(&dest)?, expected);
+    assert!(a.editors.is_empty());
+    assert_eq!(a.board.raw.changeCount(), board_count);
+    assert_eq!(a.snap.history.len(), image_count);
+    assert_eq!(a.snap.shelf.len(), 6);
+    // Saving an edited copy from a shelf item writes both an independent file and a new item.
+    let old = a.snap.shelf[0].clone();
+    let from = a.media_path(&old);
+    let original_bytes = std::fs::read(&from)?;
+    a.shelf_command(Cmd::Edit(old.id.clone()))?;
+    let n = *a.editors.keys().next().unwrap();
+    a.editors
+        .get_mut(&n)
+        .unwrap()
+        .doc
+        .add_text(pt(50., 80.), "批注".into(), 26.);
+    let edited = root.0.join("Edited-copy.png");
+    a.editor_action(n, Cmd::SaveCopy, |_| Some(edited.clone()))?;
+    drain(&mut a)?;
+    assert_eq!(a.snap.shelf.len(), 7);
+    assert_eq!(std::fs::read(&from)?, original_bytes);
+    assert_ne!(std::fs::read(&edited)?, original_bytes);
+    assert_eq!(a.board.raw.changeCount(), board_count);
+    assert!(a.editors.is_empty());
+    println!(
+        "1x/2x display crops, save cancellation, file-only output, clipboard, hold and edited copies passed"
+    );
+    let original = root.0.join("Test.mov");
+    let bytes = include_bytes!("../../tests/fixtures/fade.mov");
+    std::fs::write(&original, bytes)?;
+    let trimmed = movie::check(&original)?;
+    let count = a.snap.history.len();
+    a.import_files(vec![original.clone(), original.clone()], false);
+    a.import_file(trimmed, false, None, true);
+    drain(&mut a)?;
+    assert_eq!(
+        a.snap
+            .shelf
+            .iter()
+            .filter(|i| i.kind == pastes::library::Kind::Movie)
+            .count(),
+        2
+    );
+    assert_eq!(a.snap.history.len(), count);
+    assert_eq!(std::fs::read(&original)?, bytes);
+    a.open_movie(&original, false)?;
+    a.open_movie(&original, true)?;
+    assert_eq!(a.movies.len(), 2);
+    a.movies.clear();
+    let invalid = root.0.join("Invalid.mov");
+    std::fs::write(&invalid, b"Not a movie")?;
+    assert!(!movie::playable(&invalid));
+    println!("AVFoundation thumbnail, duplicate import, one-second trim and AVKit players passed");
+    Ok(())
+}
+/// Render into a new staging folder. Never change the checked-in artwork.
+pub fn dev_iconset(source: &Path, out: &Path) -> Result<()> {
+    std::fs::create_dir(out)?;
+    for entry in std::fs::read_dir(source)? {
+        let file = entry?.path();
+        if file.extension().is_none_or(|s| s != "png") {
+            continue;
+        }
+        let data = std::fs::read(&file)?;
+        let w = board::decode(&data)?.pixelsWide() as f64;
+        let original = board::image(&data).ok_or("Invalid app icon")?;
+        let mut s = Scene::default();
+        s.image(rect(0., 0., w, w), &original, 0.);
+        let badge = rect(w * 0.08, w * 0.07, w * 0.84, w * 0.28);
+        s.fill(badge, w * 0.05, Color(0xff9500, 1.));
+        s.center(badge, "DEV", w * 0.22, 0.62, BLACK);
+        pastes::atomic_write(
+            &out.join(file.file_name().ok_or("Invalid icon path")?),
+            &editor::raster(pt(w, w), &s)?,
+        )?;
+    }
+    Ok(())
+}
+/// Exercise the delegate, a real scheduled timer and responder methods on hidden
+/// panels. No global hotkeys, real keyboard input or general clipboard are used.
+pub fn event_loop(a: &mut App) {
+    let sample = "AppKit 事件回调";
+    a.board.raw.clearContents();
+    assert!(
+        a.board
+            .raw
+            .setString_forType(&ns(sample), &ns("public.utf8-plain-text"))
+    );
+    a.after(10, move |a| {
+        begin_events(a);
+        let id = floating_events(a);
+        a.after(80, move |a| {
+            assert!(a.history.pinned && a.prefs.en && !a.prefs.copied);
+            println!("Native accessibility button dispatch passed");
+            assert_eq!(a.prefs.bindings[1].label(), "F1");
+            assert!(a.settings.recording.is_none());
+            assert!(!a.floats[&id].win.visible());
+            assert!((a.floats[&id].zoom.scale - 1.25).abs() < 0.001);
+            assert!((a.floats[&id].win.frame().w - 424.).abs() < 1.);
+            a.float_command(id, Cmd::Destroy).unwrap();
+            assert!(a.floats.is_empty());
+            println!("Passive panels, floating selection, drag, pinch, scroll, deselection and discard passed");
+            verify_sample(a, sample);
+        });
+    });
+}
+fn mouse_event(win: &Window, ty: NSEventType, p: Point) -> R<NSEvent> {
+    NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        ty, np(p), NSEventModifierFlags::empty(), 0., win.panel.windowNumber(), None, 1, 1, 1.,
+    ).unwrap()
+}
+fn floating_events(a: &mut App) -> u64 {
+    assert!(!a.shelf.preview.panel.canBecomeKeyWindow());
+    assert!(a.shelf.win.panel.canBecomeKeyWindow());
+    let id = a.next();
+    let data = make_image(320., 200., BLUE, "Pinch").unwrap();
+    a.present_float(id, data, None, Some(rect(60., 60., 320., 200.)), None)
+        .unwrap();
+    let win = &a.floats[&id].win;
+    let gestures = win.view.gestureRecognizers();
+    let magnifier = gestures
+        .iter()
+        .find_map(|g| g.downcast::<NSMagnificationGestureRecognizer>().ok())
+        .expect("pinch recognizer");
+    let pinch = |delta| {
+        magnifier.setMagnification(delta);
+        // Invoke the recognizer's action on its real view, without posting any input.
+        unsafe {
+            let _: () = msg_send![&*win.view,pinch:&*magnifier];
+        }
+        assert_eq!(magnifier.magnification(), 0.);
+    };
+    let point = pt(20., 20.);
+    let down = mouse_event(win, NSEventType::LeftMouseDown, point);
+    let drag = mouse_event(win, NSEventType::LeftMouseDragged, point + pt(16., 7.));
+    let up = mouse_event(win, NSEventType::LeftMouseUp, point);
+    pinch(0.5);
+    win.view.mouseDown(&down);
+    win.view.mouseDragged(&drag);
+    pinch(0.5);
+    win.view.mouseUp(&up);
+    pinch(0.25);
+    dispatch(Event::Mouse(Id::Floating(id), Mouse::Scroll, point, up));
+    dispatch(Event::Key(Id::Floating(id), Binding { code: 53, mods: 0 }));
+    pinch(0.5);
+    id
+}
+fn begin_events(a: &mut App) {
+    assert!(
+        a.hooks
+            .as_ref()
+            .is_some_and(|h| h.status.button(mt()).is_some())
+    );
+    a.history.render(&a.prefs, &a.snap, &a.thumbs, "");
+    let win = &a.history.win;
+    let p = win.view.rect(&Cmd::KeepPanel).unwrap().center();
+    for ty in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+        let e = mouse_event(win, ty, p);
+        if ty == NSEventType::LeftMouseDown {
+            win.view.mouseDown(&e)
+        } else {
+            win.view.mouseUp(&e)
+        }
+    }
+    a.settings.render(&a.prefs, None, "");
+    assert!(a.settings.win.view.check_accessibility(&Cmd::Language));
+    a.context.push((Id::Settings, Cmd::Toggle(system::COPIED)));
+    let item = NSMenuItem::new(mt());
+    item.setTag(0);
+    // This is our own target/action, sent synchronously during timer handling.
+    unsafe {
+        let _: () = msg_send![&*a.hub,chosen:&*item];
+    }
+    a.record(Some(1));
+    let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown, NSPoint::ZERO, NSEventModifierFlags::empty(), 0., a.settings.win.panel.windowNumber(),
+        None, &ns(""), &ns(""), false, 122,
+    ).unwrap();
+    a.settings.win.view.keyDown(&event);
+    test_services(a).unwrap();
+}
+fn verify_sample(a: &mut App, sample: &'static str) {
+    if a.pending == 0
+        && a.snap.history.iter().any(|x| x.content == sample)
+        && !a.snap.shelf.is_empty()
+    {
+        assert_eq!(a.snap.shelf.len(), 1);
+        assert!(a.snap.shelf[0].pinned);
+        assert_eq!(a.snap.history.len(), 2);
+        println!("Finder service callback, duplicate import and pinned media passed");
+        dispatch(Event::Space);
+        a.command(Id::History, Cmd::Quit).unwrap()
+    } else {
+        a.after(80, move |a| verify_sample(a, sample))
+    }
+}
+fn test_services(a: &App) -> Result<()> {
+    let file = a.folder.join("Service.png");
+    std::fs::write(
+        &file,
+        include_bytes!("../../assets/AppIcon.iconset/icon_32x32.png"),
+    )?;
+    let pb = board::Board::new(true);
+    pb.raw.clearContents();
+    let paths = NSArray::from_retained_slice(&[ns(&file.to_string_lossy())]);
+    // The Services API accepts the legacy filenames property list. Dispatch
+    // it twice, exercising the actual exported selector on the delegate.
+    unsafe {
+        assert!(
+            pb.raw
+                .setPropertyList_forType(&paths, &ns("NSFilenamesPboardType"))
+        );
+        for _ in 0..2 {
+            let mut error: *mut NSString = std::ptr::null_mut();
+            let _: () = msg_send![&*a.hub,addToCaptureShelf:&*pb.raw,userData:None::<&NSString>,error:&raw mut error];
+            assert!(error.is_null());
+        }
+    }
+    Ok(())
+}

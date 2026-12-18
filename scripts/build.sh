@@ -35,8 +35,8 @@ case "$variant" in
     *) printf 'Usage: %s [debug|release] [development|production]\n' "$0" >&2; exit 2 ;;
 esac
 
-version="$(awk '/MARKETING_VERSION =/ {gsub(/;/, "", $3); print $3; exit}' "$project_dir/pastes.xcodeproj/project.pbxproj")"
-build_number="$(awk '/CURRENT_PROJECT_VERSION =/ {gsub(/;/, "", $3); print $3; exit}' "$project_dir/pastes.xcodeproj/project.pbxproj")"
+version="$(awk -F'"' '/^version =/ { print $2; exit }' "$project_dir/Cargo.toml")"
+build_number="$(awk '/^build-number =/ { print $3; exit }' "$project_dir/Cargo.toml")"
 if [[ ! "$version" =~ ^[0-9]+(\.[0-9]+){0,2}$ || ! "$build_number" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
     printf 'Project marketing and build versions must be nonempty numeric versions.\n' >&2
     exit 2
@@ -66,8 +66,14 @@ if [[ "$signing_identity" != "-" && ! "$signing_identity" =~ ^[0-9A-Fa-f]{40}$ ]
 fi
 
 cd "$project_dir"
-/usr/bin/xcrun swift build --configuration "$configuration" --product pastes
-bin_dir="$(/usr/bin/xcrun swift build --configuration "$configuration" --show-bin-path)"
+export MACOSX_DEPLOYMENT_TARGET=26.0
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$project_dir/target}"
+if [[ "$configuration" == release ]]; then
+    cargo build --release --bin pastes --locked
+else
+    cargo build --bin pastes --locked
+fi
+bin_dir="$CARGO_TARGET_DIR/$configuration"
 app_dir="$output_dir/$app_name.app"
 
 # Stage a complete replacement before touching the previous build.
@@ -77,28 +83,29 @@ trap 'rm -rf "$staging_dir"' EXIT
 staged_app="$staging_dir/$app_name.app"
 mkdir -p "$staged_app/Contents/MacOS" "$staged_app/Contents/Resources" "$staged_app/Contents/Frameworks"
 cp "$bin_dir/pastes" "$staged_app/Contents/MacOS/pastes"
-/usr/bin/install_name_tool -add_rpath '@executable_path/../Frameworks' "$staged_app/Contents/MacOS/pastes"
-cp "$project_dir/pastes/Info.plist" "$staged_app/Contents/Info.plist"
-
-framework_dir="$bin_dir/Sparkle.framework"
-if [[ ! -d "$framework_dir" ]]; then
-    framework_dir="$project_dir/.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+cp "$project_dir/assets/Info.plist" "$staged_app/Contents/Info.plist"
+resources="$staged_app/Contents/Resources"
+cp "$project_dir/LICENSE" "$project_dir/THIRD_PARTY_NOTICES.md" "$resources/"
+cp "$project_dir/docs/DEPENDENCY_LICENSES.txt" "$resources/"
+if [[ "$variant" == production ]]; then
+    # Same public Sparkle release as Pastes 1.2.1. No Swift package build.
+    version_sparkle=2.10.1
+    checksum=4c2e48a3e50ebcc2c88a58a4c7264a1a99c3c31857ce754357afb9cdb323022a
+    mkdir -p build/cache
+    archive="build/cache/Sparkle-$version_sparkle.zip"
+    if [[ ! -s "$archive" ]]; then
+        /usr/bin/curl -fLsS --proto '=https' --retry 3 --connect-timeout 20 --max-time 180 \
+            "https://github.com/sparkle-project/Sparkle/releases/download/$version_sparkle/Sparkle-for-Swift-Package-Manager.zip" \
+            -o "$staging_dir/Sparkle.zip"
+        echo "$checksum  $staging_dir/Sparkle.zip" | /usr/bin/shasum -a 256 -c -
+        mv "$staging_dir/Sparkle.zip" "$archive"
+    fi
+    echo "$checksum  $archive" | /usr/bin/shasum -a 256 -c -
+    /usr/bin/ditto -x -k "$archive" "$staging_dir/sparkle"
+    framework_dir="$staging_dir/sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+    /usr/bin/ditto "$framework_dir" "$staged_app/Contents/Frameworks/Sparkle.framework"
+    cp "$staging_dir/sparkle/LICENSE" "$resources/Sparkle-LICENSE.txt"
 fi
-if [[ ! -d "$framework_dir" ]]; then
-    printf 'Sparkle.framework was not produced by Swift Package Manager.\n' >&2
-    exit 1
-fi
-/usr/bin/ditto "$framework_dir" "$staged_app/Contents/Frameworks/Sparkle.framework"
-sparkle_license="$project_dir/.build/artifacts/sparkle/Sparkle/LICENSE"
-if [[ ! -s "$sparkle_license" ]]; then
-    sparkle_license="$project_dir/.build/checkouts/Sparkle/LICENSE"
-fi
-if [[ ! -s "$sparkle_license" ]]; then
-    printf 'Sparkle LICENSE is required for application distribution.\n' >&2
-    exit 1
-fi
-cp "$sparkle_license" "$staged_app/Contents/Resources/Sparkle-LICENSE.txt"
-cp "$project_dir/THIRD_PARTY_NOTICES.md" "$staged_app/Contents/Resources/THIRD_PARTY_NOTICES.md"
 
 plist="$staged_app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle_identifier" "$plist"
@@ -115,11 +122,10 @@ plist="$staged_app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Add :SUAllowsAutomaticUpdates bool false' "$plist"
 /usr/libexec/PlistBuddy -c 'Add :SUAutomaticallyUpdate bool false' "$plist"
 
-iconset="$staging_dir/AppIcon.iconset"
-mkdir -p "$iconset"
-cp "$project_dir/pastes/Assets.xcassets/AppIcon.appiconset/"*.png "$iconset/"
+iconset="$project_dir/assets/AppIcon.iconset"
 if [[ "$variant" == development ]]; then
-    /usr/bin/xcrun swift "$project_dir/scripts/badge-development-icon.swift" "$iconset"
+    "$bin_dir/pastes" --dev-iconset "$iconset" "$staging_dir/AppIcon.iconset"
+    iconset="$staging_dir/AppIcon.iconset"
 fi
 /usr/bin/iconutil --convert icns --output "$staged_app/Contents/Resources/AppIcon.icns" "$iconset"
 /usr/libexec/PlistBuddy -c 'Add :CFBundleIconFile string AppIcon' "$plist"
@@ -146,7 +152,7 @@ while IFS= read -r -d '' bundle; do
         --preserve-metadata=identifier,entitlements,flags,runtime "$bundle"
 done < <(/usr/bin/find "$staged_app/Contents/Frameworks" -depth -type d \( -name '*.xpc' -o -name '*.app' -o -name '*.framework' \) -print0)
 /usr/bin/codesign --force --sign "$signing_identity" --timestamp=none \
-    --entitlements "$project_dir/pastes/pastes.entitlements" "$staged_app"
+    "$staged_app"
 /usr/bin/codesign --verify --deep --strict "$staged_app"
 
 mkdir -p "$(dirname "$app_dir")"

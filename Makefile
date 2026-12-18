@@ -1,7 +1,4 @@
-.PHONY: build run release distribution package test
-
-SWIFT_BIN_DIR := $(shell dirname "$$(xcrun --find swiftc)")
-TESTING_PLUGIN := $(SWIFT_BIN_DIR)/../lib/swift/host/plugins/testing/libTestingMacros.dylib
+.PHONY: build run release distribution package package-dev test test-core test-native check
 
 build:
 	./scripts/build.sh
@@ -18,6 +15,17 @@ distribution:
 package:
 	./scripts/package-release.sh
 
-test:
-	xcrun swift test --disable-xctest --enable-swift-testing \
-		-Xswiftc -load-plugin-library -Xswiftc "$(TESTING_PLUGIN)"
+package-dev:
+	./scripts/package-development.sh
+
+test: test-core test-native
+
+test-core:
+	cargo test --locked --all-targets
+
+test-native: build
+	./scripts/test-native.sh "build/Debug/Pastes Dev.app"
+
+check:
+	cargo fmt --all -- --check
+	cargo clippy --locked --all-targets -- -D warnings
