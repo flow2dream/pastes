@@ -142,6 +142,7 @@ impl App {
     pub fn render_shelf(&mut self) {
         let p = self.prefs.clone();
         let mut s = Scene::default();
+        let t = Theme::current();
         let r = self.shelf.win.bounds();
         let w = r.w;
         let h = r.h;
@@ -155,31 +156,32 @@ impl App {
             })
             .collect();
         s.shadow(BLACK.a(0.27), 3., -1.);
-        s.line(&rope, Color(0x8b8581, 0.79), 1.7);
+        s.line(&rope, Color(0x24354d, 0.50), 2.8);
         s.pop();
-        s.line(&rope, WHITE.a(0.46), 0.7);
+        s.line(&rope, WHITE.a(0.88), 1.2);
         if self.snap.shelf.is_empty() {
-            let b = rect(0., 0., 330., 70.).at(pt(w / 2., h - 86.));
-            s.shadow(BLACK.a(0.25), 11., -4.);
-            s.tile(b, 20., Color(0x212936, 0.86), WHITE.a(0.42), 0.8);
-            s.pop();
-            s.icon(rect(b.x + 18., b.y + 20., 31., 31.), "viewfinder", WHITE);
+            let b = rect(0., 0., 342_f64.min(w - 22.), 76.).at(pt(w / 2., h - 89.));
+            s.capsule(
+                b,
+                t.control(self.shelf.win.visible() && b.contains(self.shelf.win.local())),
+            );
+            s.disc(rect(b.x + 14., b.y + 14., 48., 48.), "viewfinder", BLUE);
             s.text(
-                rect(b.x + 63., b.y + 35., 250., 22.),
+                rect(b.x + 76., b.y + 37., b.w - 90., 24.),
                 p.l("点此框选截图", "Click to take a screenshot"),
-                14.,
-                0.37,
+                15.,
+                0.34,
                 WHITE,
             );
             s.text(
-                rect(b.x + 63., b.y + 14., 250., 21.),
+                rect(b.x + 76., b.y + 15., b.w - 90., 21.),
                 p.l(
                     "也可以将图片或视频拖到这里",
                     "Or drop images or videos here",
                 ),
-                12.,
-                0.12,
-                WHITE.a(0.74),
+                13.,
+                0.15,
+                t.secondary,
             );
             s.hit(b, Cmd::Shot, p.l("框选截图", "Take a screenshot"));
         }
@@ -223,19 +225,22 @@ impl App {
                 hinge,
                 if hover { 0. } else { tilt + swing },
             ));
-            let line = if item.pinned {
-                GOLD
-            } else if focus || hover {
-                BLUE
-            } else {
-                WHITE.a(0.82)
-            };
-            s.shadow(BLACK.a(0.34), 13., -6.);
-            s.fill(card.inset(-3.), 15., Color(0xd4d9de, 0.94));
+            // These cards swing on the line. Keep the frame in the same
+            // transform as the image so no stationary glass shows through.
+            let radius = 16_f64.min(card.h.min(card.w) * 0.25);
+            s.shadow(BLACK.a(0.29), 9., -4.);
+            s.fill(card.inset(-3.5), radius + 3.5, t.badge());
             s.pop();
-            s.fill(card, 13., Color(0x454f65, 1.));
+            s.gradient(
+                card.inset(-3.5),
+                radius + 3.5,
+                WHITE.a(0.72),
+                WHITE.a(0.22),
+                63.,
+            );
+            s.fill(card, radius, Color(0x364867, 1.));
             if let Some(im) = im {
-                s.image(card, im, 12.)
+                s.image(card, im, radius)
             } else {
                 load.push(item.clone());
                 s.icon(
@@ -249,73 +254,68 @@ impl App {
                 )
             }
             s.border(
-                card.inset(-1.8),
-                14.,
-                line,
-                if focus || item.pinned { 2.3 } else { 1. },
+                card.inset(-3.),
+                radius + 3.,
+                if focus || hover { BLUE } else { WHITE.a(0.9) },
+                if focus || hover { 2.3 } else { 1. },
             );
-            if item.kind == Kind::Movie {
-                let q = rect(0., 0., 35., 35.).at(card.center());
-                s.oval(q, BLACK.a(0.56), 0.);
-                s.icon(q.inset(9.), "play.fill", WHITE)
+            s.border(card.inset(-0.4), radius + 0.4, WHITE.a(0.72), 0.8);
+            if item.kind == Kind::Movie && !copied {
+                let d = card.w.min(card.h).clamp(18., 36.);
+                s.disc(rect(0., 0., d, d).at(card.center()), "play.fill", BLUE);
             }
-            if item.pinned && card.w > 45. {
-                let b = rect(
-                    card.right() - card.w.min(62.),
-                    card.y + 3.,
-                    card.w.min(62.) - 4.,
-                    18.,
-                );
-                s.fill(b, 9., WHITE.a(0.81));
-                s.icon(rect(b.x + 6., b.y + 4., 10., 10.), "pin.fill", BLACK);
-                s.center(
-                    rect(b.x + 14., b.y, b.w - 16., 18.),
-                    p.l("已固定", "Pinned"),
-                    9.,
-                    0.36,
-                    BLACK,
-                )
+            if item.pinned && card.w >= 35. && card.h >= 28. {
+                let pin = rect(card.right() - 28., card.y + 5., 23., 23.);
+                s.disc(pin, "pin.fill", BLUE);
             }
             if copied {
-                let b = rect(0., 0., 68., 23.).at(card.center());
-                s.fill(b, 11., BLACK.a(0.76));
-                s.center(b, p.l("已复制", "Copied"), 11., 0.4, WHITE)
+                let b = rect(0., 0., 82., 30.).at(card.center());
+                s.tile(b, 15., t.hud, WHITE.a(0.65), 0.85);
+                s.icon(rect(b.x + 10., b.y + 8., 14., 14.), "checkmark", WHITE);
+                s.center(
+                    rect(b.x + 25., b.y, b.w - 30., b.h),
+                    p.l("已复制", "Copied"),
+                    11.5,
+                    0.33,
+                    WHITE,
+                );
             }
-            let clip = rect(x - 4., hinge.y - 10., 8., 24.);
-            s.shadow(BLACK.a(0.5), 3., -2.);
+            let clip = rect(x - 5., hinge.y - 10., 10., 23.);
+            s.shadow(BLACK.a(0.36), 3., -1.);
             s.tile(
                 clip,
-                3.,
+                5.,
                 if item.pinned {
-                    GOLD
+                    BLUE
                 } else {
-                    Color(0xc5c7ca, 1.)
+                    Color(0xc2d4e5, 0.93)
                 },
-                BLACK.a(0.35),
-                0.8,
+                WHITE.a(0.95),
+                1.,
             );
             s.pop();
-            s.fill(clip.inset(2.), 2., WHITE.a(0.64));
+            s.gradient(clip.inset(1.), 4., WHITE.a(0.05), WHITE.a(0.64), 70.);
+            s.oval(rect(clip.x + 3., clip.top() - 7., 4., 4.), WHITE, 0.);
             s.pop();
             s.hit(card.inset(-7.), Cmd::Media(item.id.clone()), &item.title);
         }
         let buttons = [
             (
-                w - 45.,
+                w - 52.,
                 "viewfinder",
                 Cmd::Shot,
                 p.l("框选截图", "Screenshot"),
                 true,
             ),
             (
-                w - 87.,
+                w - 99.,
                 "plus",
                 Cmd::Import,
                 p.l("导入文件", "Import"),
                 true,
             ),
             (
-                w - 129.,
+                w - 146.,
                 "arrow.uturn.backward",
                 Cmd::Undo,
                 p.l("撤销移除", "Undo removal"),
@@ -329,7 +329,7 @@ impl App {
                 layout.overflow() - self.shelf.scroll > 0.5,
             ),
             (
-                56.,
+                61.,
                 "chevron.right",
                 Cmd::Page(-1),
                 p.l("向右", "Right"),
@@ -340,15 +340,31 @@ impl App {
             if !show {
                 continue;
             }
-            let b = rect(x, 16., 31., 31.);
-            s.shadow(BLACK.a(0.32), 7., -2.);
-            s.oval(b, WHITE.a(0.95), 0.);
-            s.pop();
-            s.icon(b.inset(8.), icon, BLUE);
+            let b = rect(x, 12., 38., 38.);
+            if cmd == Cmd::Shot {
+                s.disc(b, icon, BLUE);
+            } else {
+                s.capsule(b, t.badge());
+                s.icon(b.inset(10.), icon, WHITE);
+            }
             s.hit(b, cmd, tip)
         }
         if self.shelf.dropping {
-            s.tile(r.inset(4.), 23., BLUE.a(0.12), BLUE, 2.)
+            s.tile(r.inset(5.), 35., BLUE.a(0.14), WHITE.a(0.8), 1.5);
+            let target = rect(0., 0., 235., 48.).at(pt(w / 2., 34.));
+            s.capsule(target, t.hud);
+            s.disc(
+                rect(target.x + 7., target.y + 7., 34., 34.),
+                "arrow.down.to.line",
+                BLUE,
+            );
+            s.center(
+                rect(target.x + 46., target.y, target.w - 57., target.h),
+                p.l("松开以添加到图片架", "Drop to add to shelf"),
+                14.,
+                0.3,
+                WHITE,
+            );
         }
         let targets = s.hits.iter().map(|(bounds, cmd, _)| match cmd {
             Cmd::Media(_) => (bounds.inset(7.), true),
@@ -445,11 +461,9 @@ impl App {
             f.win.resize(r);
             let mut s = Scene::default();
             let size = f.im.size();
-            s.image(
-                rect(0., 0., r.w, r.h).fit(pt(size.width, size.height), true),
-                &f.im,
-                10.,
-            );
+            let image = rect(0., 0., r.w, r.h).fit(pt(size.width, size.height), true);
+            s.image(image, &f.im, 16.);
+            s.border(image.inset(0.6), 16., WHITE.a(0.85), 1.2);
             f.win.view.set(s);
             f.win.panel.setAlphaValue(if f.fade {
                 (std::f64::consts::PI * t).sin() * 0.86
@@ -588,7 +602,9 @@ impl App {
                             preview_rect(pt(size.width, size.height), anchor, screen)
                         {
                             let mut scene = Scene::default();
-                            scene.image(rect(0., 0., frame.w, frame.h), &im, 10.);
+                            let image = rect(0., 0., frame.w, frame.h);
+                            scene.image(image, &im, 19.);
+                            scene.border(image.inset(0.9), 19., WHITE.a(0.87), 1.8);
                             a.shelf.preview.resize(frame);
                             a.shelf.preview.view.set(scene);
                             a.shelf.preview.show(false)

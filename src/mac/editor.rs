@@ -26,7 +26,6 @@ pub struct Editor {
     pub win: Window,
     pub source: Source,
     bitmap: R<NSBitmapImageRep>,
-    image: R<NSImage>,
     pub area: Rect,
     pub pixels: Rect,
     pub selection: Option<Rect>,
@@ -36,6 +35,7 @@ pub struct Editor {
     hint: bool,
     pub busy: bool,
 }
+const SLIDER_MARGIN: f64 = 11.;
 const WIDTHS: [f64; 4] = [2., 4., 7., 11.];
 const ICONS: [&str; 6] = [
     "cursorarrow",
@@ -68,7 +68,13 @@ fn mark_scene(scene: &mut Scene, doc: &Document, source: Rect, dest: Rect, editi
                 }
             }
             Tool::Pen => scene.line(&m.path.iter().copied().map(map).collect::<Vec<_>>(), c, w),
-            Tool::Text => scene.text(r, &m.text, (r.h * 0.74).max(2.), 0.23, c),
+            // White annotation text must look the same in the editor and the PNG.
+            Tool::Text => scene.ops.push(draw::Paint::Annotation(
+                r,
+                m.text.clone(),
+                (r.h * 0.74).max(2.),
+                c,
+            )),
         }
         if editing && doc.selected == Some(i) && doc.tool == Tool::Select {
             scene.border(r.inset(-2.), 0., BLUE, 1.);
@@ -99,7 +105,7 @@ pub fn raster(size: Point, s: &Scene) -> Result<Vec<u8>> {
         .ok_or("Cannot create bitmap context")?;
     NSGraphicsContext::saveGraphicsState_class();
     NSGraphicsContext::setCurrentContext(Some(&ctx));
-    s.paint();
+    s.paint(false);
     NSGraphicsContext::restoreGraphicsState_class();
     board::as_png(&bitmap)
 }
@@ -121,12 +127,26 @@ impl Editor {
         } else {
             rect(28., 128., frame.w - 56., frame.h - 198.).fit(pixels.size(), true)
         };
+        let mut art = Scene::default();
+        if !shot {
+            art.gradient(
+                win.bounds(),
+                0.,
+                Color(0x151926, 1.),
+                Color(0x384864, 1.),
+                62.,
+            );
+            art.shadow(BLACK.a(0.52), 22., -8.);
+            art.fill(area, 10., Color(0x202636, 1.));
+            art.pop();
+        }
+        art.image(area, &image, if shot { 0. } else { 10. });
+        win.view.set_artwork(art);
         let selection = if shot { None } else { Some(area) };
         Ok(Self {
             win,
             source,
             bitmap,
-            image,
             area,
             pixels,
             selection,
@@ -174,8 +194,10 @@ impl Editor {
         let b = self.win.bounds();
         let mut s = Scene::default();
         let shot = self.shot();
-        s.fill(b, 0., Color(0x161d29, 1.));
-        s.image(self.area, &self.image, if shot { 0. } else { 5. });
+        let t = Theme::current();
+        if !shot {
+            s.border(self.area.inset(-0.5), 10., WHITE.a(0.38), 1.);
+        }
         let l = |zh: &'static str, en: &'static str| p.l(zh, en);
         let mut dimensions = None;
         let tip = if shot {
@@ -211,9 +233,10 @@ impl Editor {
                 ] {
                     s.fill(r, 0., BLACK.a(0.45))
                 }
-                s.border(sel, 0., WHITE.a(0.95), 1.2);
+                s.border(sel.inset(-1.), 1., BLUE.a(0.85), 1.8);
+                s.border(sel, 0., WHITE, 1.2);
                 for x in sel.handles() {
-                    s.tile(rect(0., 0., 7., 7.).at(x), 1., WHITE, BLACK.a(0.27), 0.65)
+                    s.tile(rect(0., 0., 9., 9.).at(x), 4.5, WHITE, BLUE, 1.1)
                 }
                 if let Some(px) = crop(sel, self.area, self.pixels.size()) {
                     let toolbar_above = sel.y < 117. && b.h - sel.top() > 118.;
@@ -222,11 +245,12 @@ impl Editor {
                     } else {
                         sel.top() + 10.
                     };
-                    let r = rect(sel.x, bottom, 126., 27.).inside(b.inset(8.));
+                    let r = rect(sel.x, bottom, 140., 30.).inside(b.inset(8.));
                     dimensions = Some(r);
-                    s.tile(r, 13.5, BLACK.a(0.73), WHITE.a(0.31), 0.7);
+                    s.capsule(r, t.badge());
+                    s.icon(rect(r.x + 11., r.y + 8., 14., 14.), "viewfinder", WHITE);
                     s.center(
-                        r,
+                        rect(r.x + 26., r.y, r.w - 33., r.h),
                         format!("{} × {}", px.w as i64, px.h as i64),
                         12.,
                         0.4,
@@ -244,16 +268,16 @@ impl Editor {
                     Some(Drag::Select(_) | Drag::Edge(_, _) | Drag::Move(_, _))
                 )
             {
-                self.toolbar(&mut s, b, sel, p)
+                self.toolbar(&mut s, b, sel, p, t)
             }
         } else if shot {
             s.fill(b, 0., BLACK.a(0.39));
         }
         let help = rect(
-            18.,
-            b.h - 48.,
-            (if p.en { 492_f64 } else { 396_f64 }).min(b.w - 36.),
-            30.,
+            16.,
+            b.h - 55.,
+            (draw::text_width(tip, 12.5, 0.24) + 62.).min(b.w - 32.),
+            40.,
         );
         let overlaps = |r: Rect| {
             let c = r.clip(help);
@@ -263,23 +287,47 @@ impl Editor {
             && !dimensions.is_some_and(overlaps)
             && !s.hits.iter().any(|(r, _, _)| overlaps(*r))
         {
-            s.tile(help, 15., Color(0x121823, 0.82), WHITE.a(0.35), 0.9);
-            s.center(help, tip, 12.5, 0.24, WHITE)
+            s.capsule(help, t.badge());
+            s.disc(
+                rect(help.x + 6., help.y + 6., 28., 28.),
+                if shot { "viewfinder" } else { "pencil.tip" },
+                BLUE,
+            );
+            s.text(
+                rect(help.x + 43., help.y, help.w - 56., help.h),
+                tip,
+                12.5,
+                0.24,
+                WHITE,
+            )
         }
         if self.hint
             && let Some((cmd, _)) = &self.hover
-            && let Some((r, _, tip)) = s.hits.iter().find(|(_, c, _)| c == cmd).cloned()
+            && let Some((r, _, tip)) = s
+                .hits
+                .iter()
+                .rev()
+                .find(|(rect, c, _)| c == cmd && rect.contains(self.win.local()))
+                .cloned()
+            && !tip.is_empty()
         {
-            let w =
-                (tip.chars().count() as f64 * if p.en { 7.5 } else { 12. } + 22.).clamp(56., 320.);
-            let hint = rect(r.center().x - w / 2., r.top() + 12., w, 27.).inside(b.inset(5.));
-            s.tile(hint, 12., BLACK.a(0.84), WHITE.a(0.3), 0.7);
+            let w = (draw::text_width(&tip, 11.5, 0.22) + 26.).clamp(56., 320.);
+            let hint = rect(r.center().x - w / 2., r.top() + 12., w, 28.).inside(b.inset(5.));
+            s.capsule(hint, t.hud);
             s.center(hint, tip, 11.5, 0.22, WHITE);
         }
         if self.busy {
+            s.hits.clear();
             s.fill(b, 0., BLACK.a(0.27));
+            let saving = rect(0., 0., 170., 56.).at(b.center());
+            s.capsule(saving, t.hud);
+            s.disc(
+                rect(saving.x + 9., saving.y + 9., 38., 38.),
+                "square.and.arrow.down",
+                BLUE,
+            );
             s.center(
-                rect(0., 0., 240., 48.).at(b.center()),
+                rect(saving.x + 48., saving.y, saving.w - 58., saving.h),
                 l("正在保存…", "Saving…"),
                 17.,
                 0.45,
@@ -288,7 +336,7 @@ impl Editor {
         }
         self.win.view.set(s);
     }
-    fn toolbar(&self, s: &mut Scene, b: Rect, sel: Rect, p: &Prefs) {
+    fn toolbar(&self, s: &mut Scene, b: Rect, sel: Rect, p: &Prefs, t: Theme) {
         let l = |zh: &'static str, en: &'static str| p.l(zh, en);
         let mut tools: Vec<(Cmd, &'static str, &'static str)> = vec![];
         for (i, name) in [
@@ -343,7 +391,7 @@ impl Editor {
             Source::Float(_) => tools.push((Cmd::Finish, "checkmark", l("应用修改 ↩", "Apply ↩"))),
         }
         tools.push((Cmd::Close, "xmark", l("取消 Esc", "Cancel Esc")));
-        let w = (b.w - 18.).min(556.);
+        let w = (b.w - 18.).min(600.);
         let y = if !self.shot() {
             24.
         } else if sel.y >= 117. {
@@ -354,26 +402,32 @@ impl Editor {
             14.
         };
         let bar = rect(sel.center().x - w / 2., y, w, 98.).inside(b.inset(8.));
-        let gap = (bar.w - 14.) / tools.len() as f64;
-        let surface = if ui::reduce_transparency() {
-            Color(0xe7edf5, 1.)
-        } else {
-            Color(0xe3edf8, 0.93)
-        };
-        let ink = Color(0x192331, 1.);
-        for offset in [0., 52.] {
-            s.shadow(BLACK.a(0.23), 10., -3.);
-            s.tile(
-                rect(bar.x, bar.y + offset, bar.w, 45.),
-                22.5,
-                surface,
-                WHITE.a(0.8),
-                1.,
-            );
-            s.pop();
+        // Separate the drawing tools from document actions, so the checkmark
+        // and close controls stay at the same end in all three editors.
+        let gap = 8.;
+        // The transparent padding between tools must never start a new crop.
+        s.hit(bar, Cmd::Noop, "");
+        let cell = (bar.w - 24. - gap) / tools.len() as f64;
+        let first = rect(bar.x, bar.y + 52., 6. * cell + 12., 46.);
+        let second = rect(
+            first.right() + gap,
+            first.y,
+            bar.right() - first.right() - gap,
+            first.h,
+        );
+        for card in [first, second] {
+            s.capsule(card, t.badge());
         }
         for (i, (cmd, icon, name)) in tools.into_iter().enumerate() {
-            let r = rect(bar.x + 7. + gap * i as f64, bar.y + 56., gap, 37.);
+            let x = if i < 6 {
+                first.x + 6. + cell * i as f64
+            } else {
+                second.x + 6. + cell * (i - 6) as f64
+            };
+            let r = rect(x, first.y + 4., cell, 38.);
+            if i == 9 {
+                s.line(&[pt(x, r.y + 9.), pt(x, r.top() - 9.)], WHITE.a(0.34), 0.75);
+            }
             let selected = matches!(cmd,Cmd::Tool(n) if self.doc.tool==TOOLS[n]);
             let active = self.hover.as_ref().is_some_and(|(c, _)| c == &cmd);
             let enabled = match cmd {
@@ -382,47 +436,80 @@ impl Editor {
                 Cmd::Delete => self.doc.selected.is_some(),
                 _ => true,
             };
-            if selected || active && enabled {
-                s.fill(r.inset(1.), 17., WHITE.a(if selected { 1. } else { 0.62 }))
+            let diameter = (cell - 2.).clamp(10., 35.);
+            let disc = rect(0., 0., diameter, diameter).at(r.center());
+            let primary = matches!(cmd, Cmd::Finish)
+                || (cmd == Cmd::Save && matches!(self.source, Source::Shelf(_)));
+            if selected {
+                s.disc(disc, icon, BLUE);
+            } else {
+                if primary {
+                    s.oval(disc, if active { Color(0x005ccf, 1.) } else { BLUE }, 0.);
+                    s.oval(disc, WHITE.a(0.56), 0.7);
+                } else if active && enabled {
+                    s.oval(
+                        disc,
+                        if cmd == Cmd::Close {
+                            RED
+                        } else {
+                            WHITE.a(0.24)
+                        },
+                        0.,
+                    );
+                }
+                let dim = (cell * 0.5).min(19.);
+                s.icon(
+                    rect(0., 0., dim, dim).at(r.center()),
+                    icon,
+                    if enabled { WHITE } else { WHITE.a(0.36) },
+                );
             }
-            let dim = (gap * 0.51).min(19.);
-            s.icon(
-                rect(0., 0., dim, dim).at(r.center()),
-                icon,
-                if selected || cmd == Cmd::Finish {
-                    BLUE
-                } else if !enabled {
-                    ink.a(0.35)
-                } else {
-                    ink
-                },
-            );
             s.hit(r, if enabled { cmd } else { Cmd::Noop }, name);
         }
-        let step = (bar.w - 26.) / 15.;
+        let step = (bar.w - 48. - 2. * gap) / 15.;
         let cy = bar.y + 22.5;
+        let widths = rect(bar.x, bar.y, 4. * step + 16., 45.);
+        let colors = rect(widths.right() + gap, bar.y, 8. * step + 16., 45.);
+        let slider = rect(colors.right() + gap, bar.y, 3. * step + 16., 45.);
+        for card in [widths, colors, slider] {
+            s.capsule(card, t.badge());
+        }
+        let cell_at =
+            |card: Rect, i: usize| rect(card.x + 8. + i as f64 * step, cy - 18., step, 36.);
         for (i, width) in WIDTHS.into_iter().enumerate() {
-            let r = rect(0., 0., step, 34.).at(pt(bar.x + 13. + (i as f64 + 0.5) * step, cy));
-            if self.doc.width == width {
-                s.oval(rect(0., 0., 29., 29.).at(r.center()), WHITE, 0.)
+            let r = cell_at(widths, i);
+            let selected = self.doc.width == width;
+            let hot = self.hover.as_ref().is_some_and(|(c, _)| c == &Cmd::Size(i));
+            let d = (step - 2.).clamp(10., 30.);
+            if selected || hot {
+                s.oval(
+                    rect(0., 0., d, d).at(r.center()),
+                    if selected { WHITE } else { WHITE.a(0.19) },
+                    0.,
+                )
             }
             s.oval(
                 rect(0., 0., width + 2., width + 2.).at(r.center()),
-                if self.doc.width == width { BLUE } else { ink },
+                if selected { BLUE } else { WHITE },
                 0.,
             );
             s.hit(r, Cmd::Size(i), format!("{width} px"))
         }
         for (i, c) in COLORS.iter().enumerate() {
-            let r = rect(0., 0., step, 34.).at(pt(bar.x + 13. + (4.5 + i as f64) * step, cy));
-            let d = step.min(16.);
+            let r = cell_at(colors, i);
+            let d = (step - 9.).clamp(7., 20.);
             let dot = rect(0., 0., d, d).at(r.center());
             if i == self.doc.color {
-                s.oval(dot.inset(-5.), WHITE, 0.);
-                s.oval(dot.inset(-6.), BLUE.a(0.52), 1.)
+                s.oval(dot.inset(-3.2), WHITE, 2.4);
+            } else if self
+                .hover
+                .as_ref()
+                .is_some_and(|(c, _)| c == &Cmd::Swatch(i))
+            {
+                s.oval(dot.inset(-3.2), WHITE.a(0.6), 1.3);
             }
             s.oval(dot, Color(*c, 1.), 0.);
-            s.oval(dot, BLACK.a(0.22), 0.7);
+            s.oval(dot, WHITE.a(0.5), 0.8);
             let name = [
                 l("红色", "Red"),
                 l("橙色", "Orange"),
@@ -435,15 +522,15 @@ impl Editor {
             ][i];
             s.hit(r, Cmd::Swatch(i), name)
         }
-        let track = rect(bar.x + 13. + 12. * step, cy - 3., 3. * step - 7., 6.);
-        s.fill(track, 3., ink.a(0.23));
+        let track = rect(slider.x + 18., cy - 2.5, slider.w - 36., 5.);
         let x = track.x + track.w * (self.doc.width - 1.) / 39.;
-        s.fill(rect(track.x, track.y, x - track.x, 6.), 3., BLUE);
-        s.shadow(BLACK.a(0.3), 3., -1.);
-        s.oval(rect(x - 7., cy - 7., 14., 14.), WHITE, 0.);
+        s.fill(track, 2.5, WHITE.a(0.28));
+        s.fill(rect(track.x, track.y, x - track.x, track.h), 2.5, WHITE);
+        s.shadow(BLACK.a(0.32), 3., -1.);
+        s.oval(rect(x - 8., cy - 8., 16., 16.), WHITE, 0.);
         s.pop();
         s.hit(
-            track.inset(-7.),
+            track.inset(-SLIDER_MARGIN),
             Cmd::Size(4),
             format!("{} px", self.doc.width),
         );
@@ -648,7 +735,7 @@ impl App {
             }
             if let Some(cmd) = e.win.view.hit(p) {
                 if cmd == Cmd::Size(4) {
-                    let r = e.win.view.rect(&cmd).unwrap();
+                    let r = e.win.view.rect(&cmd).unwrap().inset(SLIDER_MARGIN);
                     e.drag = Some(Drag::Width(r));
                     e.doc.begin_style();
                     let w = (1. + 39. * (p.x - r.x) / r.w).round();

@@ -187,7 +187,11 @@ pub fn input(p: &Prefs, title: &str, initial: &str, level: NSWindowLevel) -> Opt
     let a = NSAlert::new(mt());
     a.window().setLevel(level);
     a.setMessageText(&ns(title));
-    let field = NSTextField::initWithFrame(NSTextField::alloc(mt()), nr(rect(0., 0., 310., 26.)));
+    let field = NSTextField::initWithFrame(NSTextField::alloc(mt()), nr(rect(0., 0., 320., 30.)));
+    field.setBezeled(true);
+    field.setBezelStyle(NSTextFieldBezelStyle::RoundedBezel);
+    field.setFont(Some(&NSFont::systemFontOfSize_weight(14., 0.12)));
+    field.setAccessibilityLabel(Some(&ns(title)));
     field.setStringValue(&ns(initial));
     a.setAccessoryView(Some(&field));
     a.addButtonWithTitle(&ns(p.l("确定", "OK")));

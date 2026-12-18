@@ -1,6 +1,6 @@
 [package]
 name = "pastes"
-version = "1.3.2"
+version = "1.3.3"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT"
@@ -9,7 +9,7 @@ repository = "https://github.com/flow2dream/pastes"
 publish = false
 
 [package.metadata.pastes]
-build-number = 9
+build-number = 10
 
 [dependencies]
 sha2 = "0.10.9"
@@ -26,8 +26,8 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "std", "block2", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core",
   "libc", "NSApplication", "NSRunningApplication", "NSResponder", "NSPanel", "NSWindow", "NSView", "NSScreen", "NSWindowController",
   "NSPasteboard", "NSPasteboardItem", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSEvent", "NSGestureRecognizer", "NSMagnificationGestureRecognizer",
-  "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSImageView", "NSColor", "NSColorSpace", "NSFont", "NSFontDescriptor", "NSBezierPath", "NSShadow", "NSAffineTransform", "NSStringDrawing", "NSAttributedString", "NSParagraphStyle", "NSAppearance", "NSVisualEffectView",
-  "NSControl", "NSCell", "NSButton", "NSButtonCell", "NSTextField", "NSSearchField", "NSText", "NSTextView", "NSTextInputClient", "NSScrollView", "NSClipView", "NSScroller", "NSSwitch", "NSSlider", "NSPopUpButton", "NSMenu", "NSMenuItem", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSWorkspace", "NSAlert", "NSSavePanel", "NSOpenPanel", "NSAccessibility", "NSAccessibilityProtocols", "NSAccessibilityElement", "NSAccessibilityConstants", "NSTrackingArea", "NSViewController", "NSUserInterfaceValidation", "NSImageCell", "NSFontManager", "NSCursor", "NSAnimationContext", "NSAnimation", "NSLayoutConstraint" ] }
+  "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSImageView", "NSColor", "NSColorSpace", "NSFont", "NSFontDescriptor", "NSBezierPath", "NSShadow", "NSAffineTransform", "NSStringDrawing", "NSAttributedString", "NSParagraphStyle", "NSAppearance", "NSVisualEffectView", "NSGlassEffectView", "NSGradient",
+  "NSControl", "NSCell", "NSButton", "NSButtonCell", "NSTextField", "NSTextFieldCell", "NSSearchField", "NSText", "NSTextView", "NSTextInputClient", "NSScrollView", "NSClipView", "NSScroller", "NSSwitch", "NSSlider", "NSPopUpButton", "NSMenu", "NSMenuItem", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSWorkspace", "NSAlert", "NSSavePanel", "NSOpenPanel", "NSAccessibility", "NSAccessibilityProtocols", "NSAccessibilityElement", "NSAccessibilityConstants", "NSTrackingArea", "NSViewController", "NSUserInterfaceValidation", "NSImageCell", "NSFontManager", "NSCursor", "NSAnimationContext", "NSAnimation", "NSLayoutConstraint" ] }
 objc2-core-foundation = "0.3.2"
 objc2-core-graphics = "0.3.2"
 objc2-quartz-core = "0.3.2"

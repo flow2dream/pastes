@@ -6,7 +6,7 @@
 
 对应原仓库 [v1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd7b7663db7f921d814bab05d9b1)。应用实现、界面绘制、事件分发、存储、自动测试和更新包校验工具均为 Rust。系统框架由 objc2 和少量 C ABI 绑定调用。保留项目图标、MIT 许可、已发布的 appcast 和旧版本发行说明。源码树不包含 Swift 源文件、SwiftPM 清单、Xcode 工程、WebView 或跨平台运行时。构建脚本使用 Bash 和苹果提供的打包工具。正式配置会下载校验过的 Sparkle 二进制框架。
 
-应用面向 macOS 26+。本地版本为 1.3.2，构建号 9，用来区别上游 1.2.1（6），无需依赖上游发布。历史文档中的版本与测试记录仅对应当时的版本。
+应用面向 macOS 26+。本地版本为 1.3.3，构建号 10，用来区别上游 1.2.1（6），无需依赖上游发布。历史文档中的版本与测试记录仅对应当时的版本。
 
 ## 代码导航
 
@@ -22,6 +22,13 @@
 | [src/mac/shelf.rs](../src/mac/shelf.rs) · [src/mac/floating.rs](../src/mac/floating.rs) | 顶部图片架、拖入拖出、悬停预览、飞入动画、图片悬浮和缩放。 |
 | [src/mac/capture.rs](../src/mac/capture.rs) · [src/mac/editor.rs](../src/mac/editor.rs) · [src/mac/movie.rs](../src/mac/movie.rs) | 通过 ScreenCaptureKit 获取显示器帧，按原始像素渲染标注，使用 AVKit 播放和 AVFoundation 导出裁剪副本。 |
 | [src/mac/system.rs](../src/mac/system.rs) · [examples/validate-update.rs](../examples/validate-update.rs) | 偏好、旧截图目录恢复、登录项、系统面板、Sparkle 和离线更新签名验证。 |
+
+## 1.3.3 玻璃界面
+
+- [玻璃层](../src/mac/glass.rs)使用 AppKit 的 `NSGlassEffectView`，面板边框和每块胶囊单独渲染。历史与[设置](../src/mac/panels/settings.rs)为可见项复用视图，滚动时裁剪越界部分。关闭透明度或增强对比度时隐藏玻璃层，保留实色卡片和开关状态图标。玻璃合成不调用截屏接口。
+- 搜索保持原生输入框。玻璃和内容位于同一宿主视图，内容层接收手势、键盘和鼠标操作。点搜索框的图标或周围空白也可输入，点记录仍然走原焦点粘贴流程。设置把两项授权、框选截图和「在访达中显示」放在顶部。
+- 标注、悬浮参考的原图与交互控件分层。选区、边框、阴影、颜色和线宽控件只出现在编辑器内。[示例界面](images/pastes-annotation-editor.png)和[导出 PNG](images/pastes-annotated.png)使用同一张合成图。AVKit 继续提供播放和裁剪控件，菜单、文件选择、确认和输入对话框沿用系统交互。
+- 试用版应用标识为 `com.pastes.app.pastes.rust.trial.1.3.3`，使用旧版偏好域和数据目录。首次切换需分别允许辅助功能和屏幕录制，不必删除旧版授权。先保存临时截图，再从菜单栏锤子退出旧版。
 
 ## 1.3.2 单击粘贴
 
@@ -39,7 +46,7 @@
 [授权检查脚本](../scripts/check-permissions.sh)通过 LaunchServices 在指定应用包中执行只读检查，同时验证返回的绝对路径和应用标识。使用 `make permissions` 检查已构建的试用版，也可以执行以下命令。
 
 ```sh
-./scripts/check-permissions.sh 'build/Release/Pastes Rust 1.3.2.app'
+./scripts/check-permissions.sh 'build/Release/Pastes Rust 1.3.3.app'
 ./scripts/check-permissions.sh 'build/Debug/Pastes Rust Debug.app'
 ```
 
@@ -79,7 +86,10 @@
 | 发布工具 | 使用上游官方 1.2.1 DMG 验证 appcast、Ed25519、应用签名与版本。改动一个字节的测试副本在挂载前被拒绝。新构建使用 ad hoc 签名。正式配置的自测只加载 Sparkle 并检查目标方法，不触发在线升级。 |
 | 1.3.1 试用版 | 使用 LaunchServices 分别验证两个应用的预检身份。模拟两项权限的四种组合，并验证在内存中构造的 ⌘V 按键对。未实际投递按键。 |
 | 1.3.2 单击粘贴 | 原生事件循环内用隐藏面板的鼠标按下和抬起触发历史查找，生成的 ⌘V 交由私有菜单解析，用独立剪贴板向 NSTextView 中间插入文字。验证回车替换选区、只复制及点击别处取消。另在有投递权限的本地测试环境用两个独立进程验证按下和松开送达及光标插入，接收者仅为测试子进程。该检查不代表新版应用已经获准向用户的应用粘贴。 |
-| 交付包 | 1.3.2 解压试用版 ZIP 后检查签名、标识、版本、架构及原生自测。此前只读挂载的正式版 DMG 对应 1.3.0。 |
+| 1.3.3 玻璃界面 | 生成并检查 29 张离屏图，包括深浅色、实色回退、空状态、滚动、拖入、编辑器保存中和双播放器布局。验证小窗口下中英文操作区、原生视图命中、滑杆 1 至 40 像素、选中框与界面不进入导出图，并重跑单击粘贴事件测试。 |
+| 交付包 | 1.3.3 从源码 ZIP 解压构建，检查试用版 ZIP 解压后签名、标识、版本、架构及原生自测。此前只读挂载的正式版 DMG 对应 1.3.0。 |
+
+离屏自测不会采集桌面，因此无法在 PNG 中显示窗口后的实时玻璃效果。文档截图是另用受控样例进程将同一版界面置于合成背景前，只采集该进程自己的窗口。浅色、深色、彩色和密集图案背景均做了对照。示例中的授权状态不代表本机实际授权。
 
 在测试进程回读自己写入的命名剪贴板文件网址时，本机 macOS 会输出 `sandbox_extension_consume failed: 1 (Operation not permitted)`。随后能读出完整文件，Finder 服务测试两次导入同一内容后只有一个固定条目。实际 Finder 进程到应用的系统服务路由需在用户会话中确认。
 
@@ -90,9 +100,9 @@ make check
 make test
 make package-dev
 make package
-./scripts/test-native.sh 'build/Release/Pastes Rust 1.3.2.app'
+./scripts/test-native.sh 'build/Release/Pastes Rust 1.3.3.app'
 ./scripts/test-native.sh build/Distribution/Pastes.app
-'build/Release/Pastes Rust 1.3.2.app/Contents/MacOS/pastes' --self-test "$(mktemp -d)"
+'build/Release/Pastes Rust 1.3.3.app/Contents/MacOS/pastes' --self-test "$(mktemp -d)"
 ```
 
 ## 仍需人工验收

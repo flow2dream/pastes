@@ -8,7 +8,6 @@ pub struct Color(pub u32, pub f64);
 pub const WHITE: Color = Color(0xffffff, 1.);
 pub const BLACK: Color = Color(0, 1.);
 pub const BLUE: Color = Color(0x087ffa, 1.);
-pub const GOLD: Color = Color(0xffad24, 1.);
 pub const RED: Color = Color(0xff4941, 1.);
 impl Color {
     pub fn a(self, a: f64) -> Self {
@@ -19,44 +18,81 @@ impl Color {
         NSColor::colorWithSRGBRed_green_blue_alpha(c(16), c(8), c(0), self.1)
     }
 }
-#[derive(Clone, Copy)]
+pub const PANEL_RADIUS: f64 = 35.;
+pub const INDIGO: Color = Color(0x605cf4, 1.);
+pub const TEAL: Color = Color(0x008e83, 1.);
+#[derive(Clone, Copy, PartialEq)]
 pub struct Theme {
     pub dark: bool,
-    pub ink: Color,
-    pub sub: Color,
+    pub contrast: bool,
+    pub solid: bool,
+    pub scroll: Color,
     pub bg: Color,
     pub card: Color,
-    pub line: Color,
-    pub accent: Color,
+    pub secondary: Color,
+    pub hud: Color,
 }
 impl Theme {
     pub fn current() -> Self {
         let app = NSApplication::sharedApplication(mt());
         let name = app.effectiveAppearance().name().to_string();
-        Self::new(name.contains("Dark"))
+        let contrast = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast();
+        Self::new(name.contains("Dark"), contrast, ui::reduce_transparency())
     }
-    pub fn new(dark: bool) -> Self {
-        if dark {
-            Self {
-                dark,
-                ink: Color(0xf6f7fc, 1.),
-                sub: Color(0xc2c8da, 0.88),
-                bg: Color(0x1b1e2f, 0.63),
-                card: WHITE.a(0.073),
-                line: WHITE.a(0.23),
-                accent: Color(0x64beff, 1.),
-            }
-        } else {
-            Self {
-                dark,
-                ink: Color(0x192333, 1.),
-                sub: Color(0x42536b, 0.89),
-                bg: Color(0xf4f7ff, 0.55),
-                card: WHITE.a(0.47),
-                line: BLACK.a(0.12),
-                accent: Color(0x0065cc, 1.),
-            }
+    pub fn new(dark: bool, contrast: bool, reduce_transparency: bool) -> Self {
+        let solid = reduce_transparency || contrast;
+        let choose = |light, night| if dark { night } else { light };
+        Self {
+            dark,
+            contrast,
+            solid,
+            scroll: if contrast {
+                choose(BLACK, WHITE)
+            } else {
+                choose(BLACK.a(0.28), WHITE.a(0.41))
+            },
+            bg: choose(Color(0xe6e6e5, 1.), Color(0x17181e, 1.)),
+            card: if contrast {
+                Color(0x2c3036, 1.)
+            } else if solid {
+                choose(Color(0x636870, 1.), Color(0x383a41, 1.))
+            } else {
+                choose(Color(0x061530, 0.13), Color(0x050c16, 0.29))
+            },
+            secondary: WHITE.a(if contrast { 1. } else { 0.94 }),
+            hud: Color(0x242932, if solid { 1. } else { 0.78 }),
         }
+    }
+    pub fn primary(self) -> Color {
+        Color(0x0062d5, if self.solid { 1. } else { 0.94 })
+    }
+    pub fn badge(self) -> Color {
+        if self.solid {
+            self.card
+        } else {
+            Color(0x081932, if self.dark { 0.50 } else { 0.40 })
+        }
+    }
+    pub fn control(self, hover: bool) -> Color {
+        if !hover {
+            self.card
+        } else if self.solid {
+            Color(0x263b57, 1.)
+        } else if self.dark {
+            Color(0x173b5a, 0.46)
+        } else {
+            Color(0x042f55, 0.37)
+        }
+    }
+    pub fn panel(self, scene: &mut Scene, bounds: Rect) {
+        // A clear base diffuses text behind the gaps without desaturating the
+        // individual controls. The accessibility fallback needs no backdrop.
+        let c = if self.solid {
+            self.bg
+        } else {
+            BLACK.a(if self.dark { 0.085 } else { 0.015 })
+        };
+        scene.glass(bounds.inset(0.65), PANEL_RADIUS, c);
     }
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -67,9 +103,12 @@ pub enum Align {
 }
 pub enum Paint {
     Box(Rect, f64, Color, Option<(Color, f64)>),
+    Glass(Rect, f64, Color),
+    Gradient(Rect, f64, Color, Color, f64),
     Oval(Rect, Color, f64),
     Path(Vec<Point>, Color, f64),
     Label(Rect, String, f64, f64, Color, Align),
+    Annotation(Rect, String, f64, Color),
     Icon(Rect, &'static str, Color),
     Image(Rect, R<NSImage>, f64),
     Clip(Rect, f64),
@@ -83,6 +122,22 @@ pub struct Scene {
     pub hits: Vec<(Rect, Cmd, String)>,
 }
 impl Scene {
+    pub fn glass(&mut self, r: Rect, radius: f64, tint: Color) {
+        self.ops
+            .push(Paint::Glass(r, radius.min(r.h.min(r.w) / 2.), tint));
+    }
+    pub fn gradient(&mut self, r: Rect, radius: f64, start: Color, end: Color, angle: f64) {
+        self.ops.push(Paint::Gradient(r, radius, start, end, angle));
+    }
+    pub fn disc(&mut self, r: Rect, icon: &'static str, color: Color) {
+        self.shadow(BLACK.a(0.12), 3., -1.);
+        self.oval(r, WHITE, 0.);
+        self.pop();
+        self.icon(r.inset(r.w * 0.218), icon, color);
+    }
+    pub fn capsule(&mut self, r: Rect, c: Color) {
+        self.glass(r, r.h * 0.5, c)
+    }
     pub fn fill(&mut self, r: Rect, radius: f64, c: Color) {
         self.ops.push(Paint::Box(r, radius, c, None))
     }
@@ -152,9 +207,9 @@ impl Scene {
             .map(|(_, _, s)| s.as_str())
             .filter(|s| !s.is_empty())
     }
-    pub fn paint(&self) {
+    pub fn paint(&self, interface: bool) {
         for obj in &self.ops {
-            obj.draw()
+            obj.draw(interface)
         }
     }
 }
@@ -167,7 +222,15 @@ fn save() {
 fn restore() {
     NSGraphicsContext::restoreGraphicsState_class()
 }
-fn label(r: Rect, s: &str, size: f64, weight: f64, color: Color, a: Align) {
+pub fn text_width(text: &str, size: f64, weight: f64) -> f64 {
+    let font = NSFont::systemFontOfSize_weight(size, weight);
+    // Same font and measurement as the label renderer, including font fallback.
+    unsafe {
+        let attrs = NSDictionary::from_slices(&[NSFontAttributeName], &[&*font as &AnyObject]);
+        ns(text).sizeWithAttributes(Some(&attrs)).width.ceil()
+    }
+}
+fn label(r: Rect, s: &str, size: f64, weight: f64, color: Color, a: Align, interface: bool) {
     if r.w <= 0. || r.h <= 0. || s.is_empty() {
         return;
     }
@@ -180,6 +243,15 @@ fn label(r: Rect, s: &str, size: f64, weight: f64, color: Color, a: Align) {
             &[&*font as &AnyObject, &*c as &AnyObject],
         )
     };
+    let white = interface && color.0 == WHITE.0;
+    if white {
+        save();
+        let shadow = NSShadow::new();
+        shadow.setShadowColor(Some(&BLACK.a(0.52).native()));
+        shadow.setShadowOffset(NSSize::new(0., -0.5));
+        shadow.setShadowBlurRadius(2.2);
+        shadow.set();
+    }
     let mut line = ns(s);
     unsafe {
         let mut sz = line.sizeWithAttributes(Some(&attrs));
@@ -209,6 +281,9 @@ fn label(r: Rect, s: &str, size: f64, weight: f64, color: Color, a: Align) {
             Some(&attrs),
         );
     }
+    if white {
+        restore();
+    }
 }
 type IconCache = std::collections::HashMap<(&'static str, u32, u8), R<NSImage>>;
 thread_local! {
@@ -221,15 +296,80 @@ fn symbol(name: &'static str, c: Color) -> Option<R<NSImage>> {
             return Some(i.clone());
         }
         let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(name), None)?;
-        let cfg = NSImageSymbolConfiguration::configurationWithHierarchicalColor(&c.native());
+        let base = NSImageSymbolConfiguration::configurationWithPointSize_weight(19., 0.27);
+        let cfg = base.configurationByApplyingConfiguration(
+            &NSImageSymbolConfiguration::configurationWithPaletteColors(
+                &NSArray::from_retained_slice(&[c.native()]),
+            ),
+        );
         let im = image.imageWithSymbolConfiguration(&cfg).unwrap_or(image);
         cache.borrow_mut().insert(key, im.clone());
         Some(im)
     })
 }
+fn gradient(p: &NSBezierPath, start: Color, end: Color, angle: f64) {
+    if let Some(g) = NSGradient::initWithStartingColor_endingColor(
+        NSGradient::alloc(),
+        &start.native(),
+        &end.native(),
+    ) {
+        g.drawInBezierPath_angle(p, angle);
+    }
+}
+/// A tint, a soft highlight just inside the top edge and two specular rims.
+/// The matching NSGlassEffectView supplies the live backdrop under this rim.
+fn glass(r: Rect, radius: f64, tint: Color) {
+    if r.w < 3. || r.h < 3. {
+        return;
+    }
+    let p = path(r, radius);
+    tint.native().setFill();
+    p.fill();
+    BLACK.a(0.19).native().setStroke();
+    p.setLineWidth(0.9);
+    p.stroke();
+    let edge = (r.h * 0.13).clamp(3., 9.);
+    save();
+    p.addClip();
+    // Faint inset reflection follows the entire curve, not just its straight edges.
+    let highlight = path(r.inset(-2.6), radius + 2.6);
+    save();
+    let glow = NSShadow::new();
+    glow.setShadowBlurRadius(4.);
+    glow.setShadowOffset(NSSize::new(0., -1.));
+    glow.setShadowColor(Some(&WHITE.a(0.65).native()));
+    glow.set();
+    WHITE.native().setStroke();
+    highlight.setLineWidth(4.);
+    highlight.stroke();
+    restore();
+    let top = rect(r.x, r.top() - edge, r.w, edge);
+    gradient(&path(top, 0.), WHITE.a(0.), WHITE.a(0.15), 90.);
+    let bottom = rect(r.x, r.y, r.w, edge * 0.85);
+    gradient(&path(bottom, 0.), WHITE.a(0.088), WHITE.a(0.), 90.);
+    restore();
+    let inner = r.inset(1.05);
+    let ir = (radius - 1.05).max(0.);
+    p.appendBezierPathWithRoundedRect_xRadius_yRadius(nr(inner), ir, ir);
+    p.setWindingRule(NSWindingRule::EvenOdd);
+    if let Some(rim) = NSGradient::initWithColors(
+        NSGradient::alloc(),
+        &NSArray::from_retained_slice(&[
+            WHITE.a(0.90).native(),
+            WHITE.a(0.28).native(),
+            WHITE.a(0.16).native(),
+            WHITE.a(0.28).native(),
+            WHITE.a(0.96).native(),
+        ]),
+    ) {
+        rim.drawInBezierPath_angle(&p, 90.);
+    }
+}
 impl Paint {
-    fn draw(&self) {
+    fn draw(&self, interface: bool) {
         match self {
+            Self::Glass(r, d, c) => glass(*r, *d, *c),
+            Self::Gradient(r, d, a, b, angle) => gradient(&path(*r, *d), *a, *b, *angle),
             Self::Box(r, d, c, line) => {
                 let p = path(*r, *d);
                 if c.1 > 0. {
@@ -267,7 +407,10 @@ impl Paint {
                     p.stroke()
                 }
             }
-            Self::Label(r, s, z, w, c, a) => label(*r, s, *z, *w, *c, *a),
+            Self::Label(r, s, z, w, c, a) => label(*r, s, *z, *w, *c, *a, interface),
+            Self::Annotation(r, text, size, color) => {
+                label(*r, text, *size, 0.23, *color, Align::Left, false)
+            }
             Self::Icon(r, name, c) => {
                 if let Some(i) = symbol(name, *c) {
                     let s = i.size();

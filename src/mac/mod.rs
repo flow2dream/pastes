@@ -84,7 +84,8 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 mod draw;
-use draw::{BLACK, BLUE, Color, GOLD, RED, Scene, Theme, WHITE};
+mod glass;
+use draw::{BLACK, BLUE, Color, RED, Scene, Theme, WHITE};
 #[derive(Debug, Clone, PartialEq)]
 enum Cmd {
     History,
@@ -99,6 +100,7 @@ enum Cmd {
     PinHistory(String),
     DeleteHistory(String),
     CopyHistory(String),
+    FocusSearch,
     ClearSearch,
     Toggle(&'static str),
     Record(usize),

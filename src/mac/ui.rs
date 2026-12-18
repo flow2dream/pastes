@@ -99,6 +99,7 @@ impl ActionElement {
 pub struct Fields {
     id: Option<Id>,
     scene: RefCell<Scene>,
+    backdrop: RefCell<Option<glass::Backdrop>>,
 }
 define_class!(
     // SAFETY: NSView subclasses live on the main thread. No retained object points back to this view.
@@ -110,7 +111,7 @@ define_class!(
     impl Canvas {
         #[unsafe(method(drawRect:))]
         fn draw(&self, _rect: NSRect) {
-            self.ivars().scene.borrow().paint()
+            self.ivars().scene.borrow().paint(true)
         }
         #[unsafe(method(isOpaque))]
         fn opaque(&self) -> bool {
@@ -235,6 +236,7 @@ impl Canvas {
         let this = Self::alloc(mt()).set_ivars(Fields {
             id: Some(id),
             scene: RefCell::new(Scene::default()),
+            backdrop: RefCell::new(None),
         });
         let view: R<Self> = unsafe { msg_send![super(this),initWithFrame:nr(frame)] };
         view.setAutoresizingMask(
@@ -272,7 +274,18 @@ impl Canvas {
             dispatch(Event::Key(id, binding(e)))
         }
     }
+    pub fn set_artwork(&self, scene: Scene) {
+        self.ivars()
+            .backdrop
+            .borrow()
+            .as_ref()
+            .expect("glass surface")
+            .set_artwork(scene);
+    }
     pub fn set(&self, s: Scene) {
+        if let Some(backdrop) = self.ivars().backdrop.borrow_mut().as_mut() {
+            backdrop.sync(&s, rr(self.bounds()));
+        }
         let previous = self.ivars().scene.replace(s);
         if previous.hits != self.ivars().scene.borrow().hits {
             self.refresh_accessibility()
@@ -289,7 +302,10 @@ impl Canvas {
         let bounds = rr(self.bounds());
         for (r, cmd, label) in &self.ivars().scene.borrow().hits {
             let r = r.clip(bounds);
-            if r.w <= 0. || r.h <= 0. || label.is_empty() || matches!(cmd, Cmd::Noop | Cmd::Size(4))
+            if r.w <= 0.
+                || r.h <= 0.
+                || label.is_empty()
+                || matches!(cmd, Cmd::Noop | Cmd::Size(4) | Cmd::FocusSearch)
             {
                 continue;
             }
@@ -380,7 +396,11 @@ pub struct Window {
 }
 impl Window {
     pub fn new(id: Id, frame: Rect) -> Self {
-        let glass = matches!(id, Id::History | Id::Settings);
+        let shadow = matches!(
+            id,
+            Id::History | Id::Settings | Id::Movie(_) | Id::ZoomLog | Id::Preview
+        );
+        let artwork = matches!(id, Id::Editor(_) | Id::Floating(_));
         let passive = matches!(id, Id::Preview | Id::Flight(_));
         let mask = if id == Id::Settings {
             NSWindowStyleMask::Borderless
@@ -395,7 +415,7 @@ impl Window {
         unsafe { panel.setReleasedWhenClosed(false) };
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
-        panel.setHasShadow(glass || matches!(id, Id::Preview | Id::Movie(_) | Id::ZoomLog));
+        panel.setHasShadow(shadow);
         panel.setHidesOnDeactivate(false);
         panel.setCanHide(false);
         panel.setFloatingPanel(true);
@@ -424,18 +444,15 @@ impl Window {
         panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
         let bounds = rect(0., 0., frame.w, frame.h);
         let view = Canvas::create(id, bounds);
-        if glass {
-            let bg = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mt()), nr(bounds));
-            bg.setMaterial(NSVisualEffectMaterial::Popover);
-            bg.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-            bg.setState(NSVisualEffectState::Active);
-            bg.setWantsLayer(true);
-            if let Some(layer) = bg.layer() {
-                layer.setCornerRadius(25.);
-                layer.setMasksToBounds(true)
-            }
-            bg.addSubview(&view);
-            panel.setContentView(Some(&bg));
+        if !passive {
+            // Keep the canvas and its field editor in the same responder tree.
+            // The native glass behind them samples the desktop without any
+            // screen capture. The canvas keeps all mouse and keyboard handling.
+            let host = NSView::initWithFrame(NSView::alloc(mt()), nr(bounds));
+            let backdrop = glass::Backdrop::install(&host, bounds, artwork);
+            view.ivars().backdrop.replace(Some(backdrop));
+            host.addSubview(&view);
+            panel.setContentView(Some(&host));
         } else {
             panel.setContentView(Some(&view))
         }
@@ -468,7 +485,18 @@ impl Window {
     pub fn local(&self) -> Point {
         rp(NSEvent::mouseLocation()) - self.frame().origin()
     }
+    pub(super) fn check_layout(&self) -> usize {
+        let fields = self.view.ivars();
+        let s = fields.scene.borrow();
+        diagnostics::check_drawing(&s);
+        fields
+            .backdrop
+            .borrow()
+            .as_ref()
+            .map_or(0, glass::Backdrop::active_slots)
+    }
     pub fn snapshot(&self, dest: &Path) -> Result<()> {
+        self.check_layout();
         let view = self.panel.contentView().ok_or("No content")?;
         let r = view.bounds();
         view.layoutSubtreeIfNeeded();

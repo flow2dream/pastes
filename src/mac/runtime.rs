@@ -355,6 +355,30 @@ fn edit_menu() {
     main.addItem(&root);
     NSApplication::sharedApplication(mt()).setMainMenu(Some(&main));
 }
+// Keep NSMenu's standard highlighting, keyboard tracking and accessibility.
+pub(super) fn menu_symbol(cmd: &Cmd) -> Option<&'static str> {
+    use pastes::library::Remove;
+    Some(match cmd {
+        Cmd::History => "doc.on.clipboard",
+        Cmd::Shot => "viewfinder",
+        Cmd::Shelf | Cmd::Return => "photo.stack",
+        Cmd::Import => "plus",
+        Cmd::Settings => "gearshape",
+        Cmd::Quit => "power",
+        Cmd::LogShow => "waveform.path.ecg",
+        Cmd::MediaCopy(_) | Cmd::CopyHistory(_) | Cmd::CopyFloat => "doc.on.doc",
+        Cmd::MediaPin(_) | Cmd::PinHistory(_) => "pin",
+        Cmd::Destroy | Cmd::DeleteHistory(_) | Cmd::Remove(_, Remove::One) => "trash",
+        Cmd::Remove(_, Remove::Left) => "arrow.left.to.line",
+        Cmd::Remove(_, Remove::Right) => "arrow.right.to.line",
+        Cmd::Float(_) => "macwindow.on.rectangle",
+        Cmd::Edit(_) | Cmd::EditFloat => "pencil.tip",
+        Cmd::Open(_) => "arrow.up.forward.app",
+        Cmd::Export(_) => "square.and.arrow.down",
+        Cmd::Undo => "arrow.uturn.backward",
+        _ => return None,
+    })
+}
 impl App {
     pub fn menu(&mut self, id: Id, entries: Vec<(&str, Cmd)>, point: Option<Point>) {
         let menu = NSMenu::new(mt());
@@ -366,6 +390,13 @@ impl App {
                 continue;
             }
             let item = self.hub.menu_item(title, self.context.len());
+            if let Some(symbol) = menu_symbol(&cmd)
+                && let Some(icon) =
+                    NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(symbol), None)
+            {
+                icon.setTemplate(true);
+                item.setImage(Some(&icon));
+            }
             item.setEnabled(cmd != Cmd::Noop);
             menu.addItem(&item);
             self.context.push((id, cmd));

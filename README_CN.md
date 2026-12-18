@@ -6,18 +6,22 @@ Pastes 常驻 macOS 菜单栏。复制过的文字、富文本和图片可以搜
 
 此分支以 [v1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd7b7663db7f921d814bab05d9b1) 为基线。应用代码使用 Rust 2024，通过 objc2 调用 AppKit、ScreenCaptureKit、AVKit、AVFoundation 等系统框架。存储使用系统 SQLite 和本地媒体目录。构建和打包使用 Cargo、Make 与 macOS 命令行工具。
 
-**1.3.2（构建 9）是本地试用版本**。未发布到 GitHub，未做 Developer ID 公证。仓库中的 `appcast.xml` 与历史发行说明仍指向既有版本。
+**1.3.3（构建 10）是本地试用版本**。未发布到 GitHub，未做 Developer ID 公证。仓库中的 `appcast.xml` 与历史发行说明仍指向既有版本。
+
+历史、设置、图片架、悬浮参考、标注和视频窗口采用 macOS 原生玻璃控件。面板会透出后方窗口的颜色，白底蓝色图标表示功能或选中状态。在「系统设置 → 辅助功能 → 显示」中打开「降低透明度」或「增强对比度」可改用实色卡片。
+
+![历史面板里的合成示例，点击一条记录即可粘贴到原光标处](docs/images/pastes-history.png)
 
 ## 先试用 Pastes Rust
 
-需要 macOS 26.0 或更高版本。随附应用面向 Apple Silicon。先保存编辑，再右键菜单栏锤子，退出旧版 Pastes Rust 或 Pastes Dev。打开 **Pastes Rust 1.3.2.app**。菜单栏里会出现锤子图标，左键打开历史，右键可截图、打开图片架、导入文件、进入设置或退出。菜单栏应用没有 Dock 图标。初次运行若被系统拦截，请确认来源和校验值，或在本机从源码构建。
+需要 macOS 26.0 或更高版本。随附应用面向 Apple Silicon。先保存编辑，再右键菜单栏锤子，退出旧版 Pastes Rust 或 Pastes Dev。打开 **Pastes Rust 1.3.3.app**。菜单栏里会出现锤子图标，左键打开历史，右键可截图、打开图片架、导入文件、进入设置或退出。菜单栏应用没有 Dock 图标。初次运行若被系统拦截，请确认来源和校验值，或在本机从源码构建。
 
 | 功能 | Pastes Rust 试用版 | Pastes 正式版 |
 | --- | --- | --- |
 | 剪贴板历史 | ⌘⌥⇧V | ⌘⇧V |
 | 顶部图片架 | ⌃⌥⇧T | ⌃⌥T |
 | 框选截图 | ⌃⌥⇧S | ⌃⌥S |
-| 应用标识 | `com.pastes.app.pastes.rust.trial.1.3.2` | `com.pastes.app.pastes` |
+| 应用标识 | `com.pastes.app.pastes.rust.trial.1.3.3` | `com.pastes.app.pastes` |
 | 偏好域 | `com.pastes.app.pastes.rust` | `com.pastes.app.pastes` |
 | 数据目录 | `com.pastes.app.pastes.dev` | `com.pastes.app.pastes` |
 | 更新检查 | 关闭 | Sparkle 2.10.1 |
@@ -26,8 +30,8 @@ Pastes 常驻 macOS 菜单栏。复制过的文字、富文本和图片可以搜
 
 ### 开启单击粘贴
 
-1. 在历史面板底部点「启用自动粘贴」，在「系统设置 → 隐私与安全性 → 辅助功能」中允许 **Pastes Rust 1.3.2**。菜单栏锤子的右键菜单里也有「设置 → 截图与自动粘贴」。点「在访达中显示」可以定位当前运行的应用。
-2. 若 macOS 提示需要重新打开，请从菜单栏退出并打开同一份应用。确认「自动粘贴权限」显示「已允许」。旧版 Pastes Rust 的授权与新版独立。
+1. 在历史面板底部点「启用自动粘贴」，在「系统设置 → 隐私与安全性 → 辅助功能」中允许 **Pastes Rust 1.3.3**。也可以右键锤子打开「设置」，点顶部的「自动粘贴」卡片。点「在访达中显示」可以定位当前运行的应用。
+2. 若 macOS 提示需要重新打开，请从菜单栏退出并打开同一份应用。确认「自动粘贴」卡片显示「已允许」。1.3.3 继续使用 1.3.2 的历史、图片架和偏好设置，两个试用版需要分别授权。
 3. 将光标放在一段文字中间，点锤子打开历史，再单击一条记录。内容会插入光标处。如果有选中文字，就会替换选区。
 
 截图单独使用「录屏与系统录音」权限。需要截图时，在应用设置点「截图权限 → 请求授权」，允许同一版本。单击粘贴只需要辅助功能权限。
@@ -35,8 +39,6 @@ Pastes 常驻 macOS 菜单栏。复制过的文字、富文本和图片可以搜
 ![缺少辅助功能权限时，历史面板底部提供启用入口](docs/images/pastes-history-permission.png)
 
 旧版 Pastes Dev 的 Debug 和 Release 曾共用一个标识。从 1.3.1 起，调试版名称为 **Pastes Rust Debug**，标识及数据目录为 `com.pastes.app.pastes.rust.debug`。调试版和试用版不共享授权。临时签名的应用重新编译后仍可能需要重新授权。
-
-![Rust 版历史窗口，包含合成示例](docs/images/pastes-history.png)
 
 ## 操作说明
 
@@ -51,7 +53,7 @@ Pastes 常驻 macOS 菜单栏。复制过的文字、富文本和图片可以搜
 
 ![顶部图片架](docs/images/pastes-shelf.png)
 
-在设置里启用图片架。顶部停留不会触发展开。使用快捷键或菜单显示，通过导入文件、拖放、复制图片和截图添加内容。Finder 服务 **Add to Pastes Rust 1.3.2 Capture Shelf** 或 **Add to Pastes Capture Shelf** 导入的项目会固定。服务的显示和启用由 macOS 管理。
+在设置里启用图片架。顶部停留不会触发展开。使用快捷键或菜单显示，通过导入文件、拖放、复制图片和截图添加内容。Finder 服务 **Add to Pastes Rust 1.3.3 Capture Shelf** 或 **Add to Pastes Capture Shelf** 导入的项目会固定。服务的显示和启用由 macOS 管理。
 
 - 悬停图片约半秒显示预览，单击复制，双击在默认应用中打开，长按进入编辑。右键可以悬浮、编辑、导出、固定，或按实际排列移除左侧、右侧的一组项目。批量移除包含固定项，⌘Z 可整组撤销。选中卡片后按 Delete 删除，Esc 收起。
 - 从架上拖出的是临时副本。Finder 把它移走或放入废纸篓后，架上条目会隐藏。普通复制和导出不会修改外部原始文件。主动清理已移除文件后无法撤销，剪贴板历史仍会保留。
@@ -60,7 +62,9 @@ Pastes 常驻 macOS 菜单栏。复制过的文字、富文本和图片可以搜
 
 ### 截图、标注和悬浮参考
 
-![Rust 截图标注界面](docs/images/pastes-annotation-editor.png)
+![标注浮动工具栏、线宽与配色](docs/images/pastes-annotation-editor.png)
+
+[查看示例导出的 PNG](docs/images/pastes-annotated.png) · [查看悬浮缩放提示](docs/images/pastes-floating.png)
 
 框选前冻结各个显示器。选区限制在起始显示器，拖动八个控制点或选区内部调整，空格选择当前屏幕，Esc 或右键取消。提供选择、矩形、椭圆、箭头、画笔、文字、颜色及线宽。支持删除、⌘Z 撤销和 ⇧⌘Z 重做。导出使用原始像素，不包含遮罩或选中框。
 
@@ -76,7 +80,9 @@ Pastes 常驻 macOS 菜单栏。复制过的文字、富文本和图片可以搜
 
 ### 设置与权限
 
-![Rust 设置](docs/images/pastes-settings.png)
+设置顶部提供自动粘贴和截图权限入口，向下滚动可管理图片架、快捷键和更新。下图中的授权状态、背景和示例数据用于演示。玻璃效果由 macOS 渲染，无需屏幕录制权限。
+
+![Pastes Rust 设置界面，示例权限均已允许](docs/images/pastes-settings.png)
 
 - 在设置中切换中文或英文，修改数量限制和三个全局快捷键。支持带修饰键的组合及 F1–F20。Esc 取消录入，冲突时保留原有设置。⌘W 关闭设置。
 - 自动粘贴需要系统事件发布权限。辅助功能已授权且前台应用提供可信图像边界时，可以显示外部图片的来源动画。无法定位时使用淡入。
@@ -109,10 +115,10 @@ make run
 | `make run` | 构建并打开 Pastes Rust 试用版 |
 | `make run-debug` | 打开独立的 Pastes Rust Debug 调试版 |
 | `make permissions` | 检查现有试用包的实际授权，不重新构建、不请求权限、不进行粘贴或截图 |
-| `make release` | 优化的 `build/Release/Pastes Rust 1.3.2.app` |
+| `make release` | 优化的 `build/Release/Pastes Rust 1.3.3.app` |
 | `make distribution` | `build/Distribution/Pastes.app`，下载并校验锁定的 Sparkle 压缩包 |
 | `make package-dev` | 压缩开发版应用，解压后验证签名，附带 SHA-256 文件 |
-| `make package` | `build/releases/v1.3.2/Pastes-1.3.2-arm64.dmg` 及 `SHA256SUMS` |
+| `make package` | `build/releases/v1.3.3/Pastes-1.3.3-arm64.dmg` 及 `SHA256SUMS` |
 | `make check` | Rust 格式和 Clippy 严格检查 |
 | `make test` | Rust 测试、应用签名和原生隔离测试，需要可用的图形会话 |
 

@@ -1,6 +1,201 @@
 //! Explicitly isolated smoke checks. Uses a unique pasteboard and synthetic data only.
 use super::*;
 use pastes::{history::Summary, storage::Snapshot};
+/// Sanity checks on the real display lists, before rendering any test PNG.
+pub(super) fn check_drawing(s: &Scene) {
+    use draw::Paint;
+    let mut depth = 0;
+    for op in &s.ops {
+        match op {
+            Paint::Clip(..) | Paint::Rotate(..) | Paint::Shadow(..) => depth += 1,
+            Paint::Pop => {
+                assert!(depth > 0, "Unbalanced drawing state");
+                depth -= 1;
+            }
+            Paint::Icon(r, name, _) => {
+                assert!(r.w > 0. && r.h > 0.);
+                assert!(
+                    NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(name), None)
+                        .is_some(),
+                    "Unknown symbol {name}"
+                );
+            }
+            Paint::Glass(r, radius, _) => {
+                assert!(r.w > 0. && r.h > 0. && *radius <= r.w.min(r.h) / 2.);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(depth, 0);
+}
+fn check_action(w: &Window, cmd: &Cmd) -> Rect {
+    let r = w
+        .view
+        .rect(cmd)
+        .unwrap_or_else(|| panic!("Missing {cmd:?}"));
+    assert!(r.w > 0. && r.h > 0. && w.bounds().contains(r.center()));
+    assert_eq!(w.view.hit(r.center()).as_ref(), Some(cmd));
+    let root = w.panel.contentView().expect("window host");
+    let hit = root.hitTest(np(r.center())).expect("native hit target");
+    assert!(
+        hit.downcast_ref::<ui::Canvas>().is_some(),
+        "Glass blocked {cmd:?}"
+    );
+    r
+}
+fn check_controls(dir: &Path) -> Result<()> {
+    for cmd in [
+        Cmd::History,
+        Cmd::Shot,
+        Cmd::Shelf,
+        Cmd::Import,
+        Cmd::Settings,
+        Cmd::Quit,
+        Cmd::LogShow,
+        Cmd::CopyFloat,
+        Cmd::MediaPin(String::new()),
+        Cmd::Destroy,
+        Cmd::Remove(String::new(), Remove::Left),
+        Cmd::Remove(String::new(), Remove::Right),
+        Cmd::Float(String::new()),
+        Cmd::EditFloat,
+        Cmd::Open(String::new()),
+        Cmd::Export(String::new()),
+        Cmd::Undo,
+    ] {
+        let name = runtime::menu_symbol(&cmd).expect("menu icon");
+        assert!(
+            NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(name), None).is_some(),
+            "Missing menu symbol {name}"
+        );
+    }
+    let mut p = Prefs::load(true);
+    let mut h = panels::HistoryPanel::new();
+    let mut settings = panels::Settings::new();
+    let empty = Snapshot::default();
+    let thumbs = panels::Thumbs::default();
+    h.render(&p, &empty, &thumbs, "");
+    assert!(h.first.is_none());
+    h.win.snapshot(&dir.join("history-empty.png"))?;
+    let frame = h.win.frame();
+    h.win.resize(rect(frame.x, frame.y, frame.w, 300.));
+    h.search.setStringValue(&ns("计划"));
+    h.check_query();
+    h.pinned = true;
+    h.render(&p, &empty, &thumbs, "");
+    for cmd in [Cmd::ClearSearch, Cmd::Settings, Cmd::KeepPanel, Cmd::Clear] {
+        check_action(&h.win, &cmd);
+    }
+    let field = rr(h.search.frame());
+    assert!(h.win.bounds().contains(field.center()));
+    let host = h.win.panel.contentView().unwrap();
+    assert!(
+        host.hitTest(np(field.center()))
+            .is_some_and(|v| v.downcast_ref::<NSTextField>().is_some())
+    );
+    assert_eq!(
+        h.win.view.hit(pt(40., field.center().y)),
+        Some(Cmd::FocusSearch)
+    );
+    h.win.snapshot(&dir.join("search-empty.png"))?;
+    h.needs_paste_access = true;
+    settings.access = access::Status {
+        paste: true,
+        capture: true,
+    };
+    for (dark, contrast, reduce) in [
+        (false, false, false),
+        (true, true, false),
+        (false, false, true),
+        (true, false, false),
+    ] {
+        let theme = Theme::new(dark, contrast, reduce);
+        h.render_with_theme(&p, &empty, &thumbs, "", theme);
+        settings.render_with_theme(&p, None, "", theme);
+        for window in [&h.win, &settings.win] {
+            let slots = window.check_layout();
+            if contrast || reduce {
+                assert_eq!(slots, 0);
+            } else {
+                assert!((6..=24).contains(&slots));
+            }
+        }
+        if contrast {
+            settings.win.snapshot(&dir.join("settings-contrast.png"))?;
+        }
+        if reduce {
+            h.win.snapshot(&dir.join("history-solid.png"))?;
+        }
+    }
+    // All actions must remain reachable after shrinking the viewport. Check
+    // the actual native target as rows move past both clipping boundaries.
+    let settings_frame = settings.win.frame();
+    settings.win.resize(rect(
+        settings_frame.x,
+        settings_frame.y,
+        settings_frame.w,
+        390.,
+    ));
+    for english in [false, true] {
+        p.en = english;
+        let mut missing = vec![
+            Cmd::AutoPaste,
+            Cmd::CapturePermission,
+            Cmd::RevealApp,
+            Cmd::Shot,
+            Cmd::SetHistory,
+            Cmd::Language,
+            Cmd::Login,
+            Cmd::SetShelf,
+            Cmd::Shelf,
+            Cmd::Import,
+            Cmd::Purge,
+            Cmd::Record(0),
+            Cmd::Record(1),
+            Cmd::Record(2),
+            Cmd::ResetKeys,
+            Cmd::Update,
+        ];
+        missing.extend(
+            [
+                system::ENABLED,
+                system::HIDE,
+                system::COPIED,
+                system::ADAPT,
+                system::WATCH,
+            ]
+            .map(Cmd::Toggle),
+        );
+        settings.recording = Some(1);
+        settings.scroll = -100.;
+        settings.render(&p, None, "");
+        assert_eq!(settings.scroll, 0.);
+        let end = settings.maximum;
+        for i in 0..=(end / 48.).ceil() as usize {
+            settings.scroll = i as f64 * 48.;
+            settings.render(&p, None, "");
+            check_action(&settings.win, &Cmd::Close);
+            assert!(settings.win.view.rect(&Cmd::AutoUpdate).is_none());
+            missing.retain(|cmd| {
+                if settings.win.view.rect(cmd).is_none_or(|r| r.h < 28.) {
+                    return true;
+                }
+                let hit = check_action(&settings.win, cmd);
+                assert!(hit.y >= 16. && hit.top() <= settings.win.bounds().h - 73.);
+                false
+            });
+        }
+        assert_eq!(settings.scroll, end);
+        assert!(missing.is_empty(), "Unreachable settings {missing:?}");
+        settings.render(&p, None, p.l("快捷键已保存", "Shortcut saved"));
+        assert!(settings.win.view.hit(pt(200., 36.)).is_none());
+    }
+    settings.win.snapshot(&dir.join("settings-small.png"))?;
+    println!(
+        "Live glass slots, opaque fallbacks, symbols, native hits and bilingual compact settings passed"
+    );
+    Ok(())
+}
 pub fn panels(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     let app = NSApplication::sharedApplication(mt());
@@ -9,7 +204,8 @@ pub fn panels(dir: &Path) -> Result<()> {
     let dark = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua });
     app.setAppearance(light.as_deref());
     let mut p = Prefs::load(true);
-    trace::check(&p)?;
+    trace::check(&p, dir)?;
+    check_controls(dir)?;
     let mut h = panels::HistoryPanel::new();
     let mut settings = panels::Settings::new();
     let mut snap = Snapshot::default();
@@ -35,6 +231,14 @@ pub fn panels(dir: &Path) -> Result<()> {
     h.render(&p, &snap, &Default::default(), "");
     h.win.snapshot(&dir.join("history.png"))?;
     assert!(h.win.view.rect(&Cmd::AutoPaste).is_none());
+    let id = snap.history[0].id.clone();
+    for cmd in [
+        Cmd::Paste(id.clone()),
+        Cmd::PinHistory(id.clone()),
+        Cmd::DeleteHistory(id),
+    ] {
+        check_action(&h.win, &cmd);
+    }
     h.needs_paste_access = true;
     h.render(&p, &snap, &Default::default(), "");
     let allow = h
@@ -50,10 +254,13 @@ pub fn panels(dir: &Path) -> Result<()> {
     settings.render(&p, None, "");
     settings.win.snapshot(&dir.join("settings.png"))?;
     // These synthetic states model a mismatched privacy grant without touching TCC.
-    settings.scroll = 222. + 14.;
+    settings.scroll = 0.;
     for (paste, capture) in [(true, false), (false, true), (true, true), (false, false)] {
         settings.access = access::Status { paste, capture };
         settings.render(&p, None, "");
+        if paste && capture {
+            settings.win.snapshot(&dir.join("settings-allowed.png"))?;
+        }
         for (cmd, enabled) in [(Cmd::AutoPaste, paste), (Cmd::CapturePermission, capture)] {
             let control = settings
                 .win
@@ -124,7 +331,8 @@ pub fn panels(dir: &Path) -> Result<()> {
     assert!(thumbs.get("Row-9999").is_some() && thumbs.get("Row-0").is_none());
     h.render(&p, &snap, &thumbs, "");
     assert!(h.missing.is_empty());
-    assert!(h.win.view.rect(&Cmd::Paste("Row-9999".into())).is_some());
+    check_action(&h.win, &Cmd::Paste("Row-9999".into()));
+    h.win.snapshot(&dir.join("history-scrolled.png"))?;
     assert!(thumbs.request("bad"));
     thumbs.finish("bad".into(), None);
     assert!(!thumbs.request("bad"));
@@ -251,6 +459,7 @@ pub fn app(dir: &Path) -> Result<()> {
     a.frozen(capture::Capture::simulated(frames)?)?;
     let n = *a.editors.keys().next().unwrap();
     let editor = a.editors.get_mut(&n).unwrap();
+    editor.win.snapshot(&dir.join("screenshot-start.png"))?;
     editor.selection = Some(rect(110., 138., 570., 298.));
     editor.render(&a.prefs);
     editor.win.snapshot(&dir.join("screenshot.png"))?;
@@ -258,6 +467,27 @@ pub fn app(dir: &Path) -> Result<()> {
     let b = board::decode(&png)?;
     assert_eq!((b.pixelsWide(), b.pixelsHigh()), (1140, 596));
     assert_eq!(bounds, rect(-690., 138., 570., 298.));
+    for cmd in (0..6)
+        .map(Cmd::Tool)
+        .chain((0..8).map(Cmd::Swatch))
+        .chain((0..=4).map(Cmd::Size))
+        .chain([Cmd::Reselect, Cmd::Hold, Cmd::Save, Cmd::Finish, Cmd::Close])
+    {
+        check_action(&editor.win, &cmd);
+    }
+    let slider = editor.win.view.rect(&Cmd::Size(4)).unwrap();
+    let event = mouse_event(&editor.win, NSEventType::LeftMouseDown, slider.center());
+    for (kind, x, expected) in [
+        (Mouse::Down, slider.x + 1., 1.),
+        (Mouse::Drag, slider.center().x, 21.),
+        (Mouse::Up, slider.right() - 1., 40.),
+    ] {
+        a.editor_input(n, kind, pt(x, slider.center().y), &event)?;
+        assert_eq!(a.editors[&n].doc.width, expected);
+    }
+    a.editor_command(n, Cmd::Size(1))?;
+    let editor = a.editors.get_mut(&n).unwrap();
+    assert_eq!(editor.output()?.0, png);
     let d = &mut editor.doc;
     d.tool = Tool::Arrow;
     d.begin(pt(1170., 328.), 2.);
@@ -275,6 +505,21 @@ pub fn app(dir: &Path) -> Result<()> {
     editor.win.snapshot(&dir.join("annotation-editor.png"))?;
     let (marked, _) = editor.output()?;
     assert_ne!(marked, png);
+    check_action(&editor.win, &Cmd::Delete);
+    check_action(&editor.win, &Cmd::Undo);
+    editor.busy = true;
+    editor.render(&a.prefs);
+    assert!(editor.win.view.rect(&Cmd::Finish).is_none());
+    editor.win.snapshot(&dir.join("annotation-saving.png"))?;
+    editor.busy = false;
+    editor.doc.selected = None;
+    editor.doc.tool = Tool::Pen;
+    editor.render(&a.prefs);
+    assert_eq!(
+        editor.output()?.0,
+        marked,
+        "selection and toolbar must stay out of the image"
+    );
     pastes::atomic_write(&dir.join("annotated.png"), &marked)?;
     let before = a.board.raw.changeCount();
     a.editor_command(n, Cmd::Hold)?;
@@ -322,6 +567,11 @@ pub fn app(dir: &Path) -> Result<()> {
         .unwrap()
         .doc
         .add_text(pt(100., 100.), "Latest".into(), 44.);
+    a.editors[&e].render(&a.prefs);
+    check_action(&a.editors[&e].win, &Cmd::Finish);
+    a.editors[&e]
+        .win
+        .snapshot(&dir.join("floating-editor.png"))?;
     let expected = a.editors[&e].output()?.0;
     assert_ne!(a.floats[&f].data, expected);
     a.editor_command(e, Cmd::Finish)?;
@@ -345,6 +595,11 @@ pub fn app(dir: &Path) -> Result<()> {
     drain(&mut a)?;
     assert!(a.floats.is_empty() && a.snap.shelf.is_empty());
     assert!(a.snap.can_undo);
+    a.render_shelf();
+    for cmd in [Cmd::Shot, Cmd::Undo, Cmd::Import] {
+        check_action(&a.shelf.win, &cmd);
+    }
+    a.shelf.win.snapshot(&dir.join("shelf-empty.png"))?;
     println!(
         "Floating image retry, edit, return with latest pixels, async shelf copy and destroy passed"
     );
@@ -373,6 +628,14 @@ pub fn app(dir: &Path) -> Result<()> {
     drain(&mut a)?;
     a.render_shelf();
     a.shelf.win.snapshot(&dir.join("shelf.png"))?;
+    for i in &a.snap.shelf {
+        check_action(&a.shelf.win, &Cmd::Media(i.id.clone()));
+    }
+    a.shelf.dropping = true;
+    a.render_shelf();
+    a.shelf.win.snapshot(&dir.join("shelf-drop.png"))?;
+    a.shelf.dropping = false;
+    a.render_shelf();
     a.frozen(vec![capture::Frame {
         rect: rect(0., 0., 800., 500.),
         bitmap: board::decode(&data)?,
@@ -430,6 +693,10 @@ pub fn app(dir: &Path) -> Result<()> {
         .unwrap()
         .doc
         .add_text(pt(50., 80.), "批注".into(), 26.);
+    a.editors[&n].render(&a.prefs);
+    check_action(&a.editors[&n].win, &Cmd::SaveCopy);
+    check_action(&a.editors[&n].win, &Cmd::Save);
+    a.editors[&n].win.snapshot(&dir.join("shelf-editor.png"))?;
     let edited = root.0.join("Edited-copy.png");
     a.editor_action(n, Cmd::SaveCopy, |_| Some(edited.clone()))?;
     drain(&mut a)?;
@@ -459,9 +726,16 @@ pub fn app(dir: &Path) -> Result<()> {
     );
     assert_eq!(a.snap.history.len(), count);
     assert_eq!(std::fs::read(&original)?, bytes);
+    a.render_shelf();
+    drain(&mut a)?;
+    a.render_shelf();
+    a.shelf.win.snapshot(&dir.join("shelf-mixed.png"))?;
     a.open_movie(&original, false)?;
     a.open_movie(&original, true)?;
     assert_eq!(a.movies.len(), 2);
+    for movie in a.movies.values_mut() {
+        movie.check_ui(&a.prefs, dir)?;
+    }
     a.movies.clear();
     let invalid = root.0.join("Invalid.mov");
     std::fs::write(&invalid, b"Not a movie")?;
@@ -578,6 +852,7 @@ fn begin_events(a: &mut App) {
             win.view.mouseUp(&e)
         }
     }
+    a.settings.scroll = 205.;
     a.settings.render(&a.prefs, None, "");
     assert!(a.settings.win.view.check_accessibility(&Cmd::Language));
     a.context.push((Id::Settings, Cmd::Toggle(system::COPIED)));

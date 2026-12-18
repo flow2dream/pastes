@@ -64,7 +64,7 @@ impl ZoomLog {
     const ROWS: usize = 15;
     fn new() -> Self {
         let frame = rr(ui::active_screen().visibleFrame()).inset(12.);
-        let r = rect(frame.right() - 548., frame.top() - 350., 548., 350.).inside(frame);
+        let r = rect(frame.right() - 548., frame.top() - 414., 548., 414.).inside(frame);
         let now = Instant::now();
         Self {
             win: Window::new(Id::ZoomLog, r),
@@ -130,36 +130,52 @@ impl ZoomLog {
             .min(self.lines.len().saturating_sub(Self::ROWS));
         self.render(p)
     }
-    fn render(&mut self, p: &Prefs) {
+    pub(super) fn render(&mut self, p: &Prefs) {
         let t = Theme::current();
         let b = self.win.bounds();
         let mut s = Scene::default();
-        s.tile(b, 18., t.bg.a(1.), t.line, 1.);
+        t.panel(&mut s, b);
+        let top = b.h - 57.;
+        let title = rect(13., top, b.w - 177., 44.);
+        s.capsule(title, t.card);
+        s.disc(
+            rect(title.x + 6., top + 6., 32., 32.),
+            "waveform.path.ecg",
+            BLUE,
+        );
         s.text(
-            rect(18., b.h - 43., 210., 34.),
+            rect(title.x + 48., top, title.w - 64., title.h),
             p.l("缩放实时日志", "Live zoom log"),
             16.,
-            0.43,
-            t.ink,
+            0.37,
+            WHITE,
         );
-        for (offset, cmd, title) in [
-            (216., Cmd::LogClear, p.l("清空", "Clear")),
-            (148., Cmd::LogCopy, p.l("复制", "Copy")),
-            (80., Cmd::Close, p.l("关闭", "Close")),
+        for (offset, icon, cmd, title) in [
+            (161., "trash", Cmd::LogClear, p.l("清空", "Clear")),
+            (109., "doc.on.doc", Cmd::LogCopy, p.l("复制", "Copy")),
+            (57., "xmark", Cmd::Close, p.l("关闭", "Close")),
         ] {
-            let r = rect(b.w - offset, b.h - 39., 62., 26.);
-            s.tile(r, 13., t.card, t.line, 1.);
-            s.center(r, title, 12., 0.24, t.accent);
+            let r = rect(b.w - offset, top, 44., 44.);
+            s.capsule(r, t.card);
+            s.icon(r.inset(13.), icon, WHITE);
             s.hit(r, cmd, title);
         }
+        let log = rect(13., 59., b.w - 26., top - 69.);
+        s.glass(log, 28., t.badge());
+        let height = (log.h - 24.) / Self::ROWS as f64;
         let start = self.lines.len().saturating_sub(Self::ROWS + self.scroll);
         for (index, line) in self.lines.iter().skip(start).take(Self::ROWS).enumerate() {
             s.text(
-                rect(19., b.h - 69. - index as f64 * 17.5, b.w - 38., 17.),
+                rect(
+                    log.x + 18.,
+                    log.top() - 12. - (index + 1) as f64 * height,
+                    log.w - 36.,
+                    height,
+                ),
                 line,
                 12.,
                 0.,
-                t.ink,
+                WHITE,
             );
         }
         if self.lines.is_empty() {
@@ -168,7 +184,7 @@ impl ZoomLog {
                 p.l("请选中悬浮图并捏合", "Select a floating image and pinch"),
                 14.,
                 0.,
-                t.sub,
+                t.secondary,
             );
         }
         let count = format!(
@@ -178,13 +194,15 @@ impl ZoomLog {
             p.l("保留", "Retained"),
             self.lines.len()
         );
-        s.text(rect(18., 9., b.w - 36., 23.), count, 12., 0.13, t.sub);
+        let footer = rect(13., 13., draw::text_width(&count, 12., 0.23) + 34., 36.);
+        s.capsule(footer, t.badge());
+        s.center(footer, count, 12., 0.23, WHITE);
         self.win.view.set(s);
         self.dirty = false;
         self.rendered = Instant::now();
     }
 }
-pub fn check(p: &Prefs) -> Result<()> {
+pub fn check(p: &Prefs, dir: &Path) -> Result<()> {
     assert!(p.isolated);
     let t = Trace::load(p)?;
     assert!(t.root.is_none() && t.board.is_none() && t.zoom.is_none() && !t.paste);
@@ -195,6 +213,7 @@ pub fn check(p: &Prefs) -> Result<()> {
         log.sample(n, 0.25, 1.25, "applied");
     }
     log.scroll(4000., p);
+    log.win.snapshot(&dir.join("zoom-log.png"))?;
     assert_eq!(log.lines.len(), 1000);
     assert_eq!(log.scroll, 985);
     assert!(log.lines[0].contains("#10 "));

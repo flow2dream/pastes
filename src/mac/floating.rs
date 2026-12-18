@@ -57,20 +57,18 @@ impl Float {
     pub fn render(&self, p: &Prefs) {
         let mut s = Scene::default();
         let r = self.win.bounds().inset(12.);
-        let radius = (r.w.min(r.h) * 0.065).min(12.);
-        s.shadow(
-            BLUE.a(if self.selected { 0.87 } else { 0.37 }),
-            if self.selected { 10. } else { 3. },
-            0.,
-        );
-        s.border(
-            r.inset(-1.),
-            radius,
-            BLUE.a(if self.selected { 1. } else { 0.66 }),
-            if self.selected { 3. } else { 1.3 },
-        );
-        s.pop();
-        s.image(r, &self.image, radius);
+        let radius = (r.w.min(r.h) * 0.075).min(18.);
+        let t = Theme::current();
+        let mut picture = Scene::default();
+        picture.shadow(BLACK.a(0.35), 8., -3.);
+        picture.border(r.inset(-1.5), radius + 1.5, WHITE.a(0.82), 2.);
+        picture.pop();
+        picture.image(r, &self.image, radius);
+        self.win.view.set_artwork(picture);
+        if self.selected {
+            s.border(r.inset(-2.8), radius + 2.8, BLUE, 2.6);
+        }
+        s.border(r.inset(-0.65), radius + 0.65, WHITE.a(0.88), 1.25);
         if self.badge.is_some() || self.closing {
             let z = self.zoom.scale;
             let label = if self.closing {
@@ -85,10 +83,36 @@ impl Float {
                 };
                 format!("{:.0}%{bound}", z * 100.)
             };
-            let w = (label.chars().count() as f64 * 10. + 24.).min(r.w + 20.);
-            let b = rect(0., 0., w, 27.).at(pt(r.center().x, (r.y + 24.).min(r.center().y)));
-            s.tile(b, 13., BLACK.a(0.76), WHITE.a(0.31), 0.7);
-            s.center(b, &label, 12., 0.35, WHITE);
+            let width = r.w + 18.;
+            let label = if draw::text_width(&label, 12.5, 0.34) + 20. <= width {
+                label
+            } else if self.closing {
+                p.l("保存", "Save").to_string()
+            } else {
+                format!("{:.0}%", z * 100.)
+            };
+            let font = if width < 60. { 10. } else { 12.5 };
+            let measured = draw::text_width(&label, font, 0.34);
+            let symbol = width >= measured + 53.;
+            let w = (measured + if symbol { 53. } else { 18. }).min(width);
+            let h = (r.h + 18.).min(34.);
+            let b = rect(0., 0., w, h).at(pt(r.center().x, (r.y + 30.).min(r.center().y)));
+            s.capsule(b, t.badge());
+            let text = if symbol {
+                s.disc(
+                    rect(b.x + 5., b.center().y - 12., 24., 24.),
+                    if self.closing {
+                        "square.and.arrow.down"
+                    } else {
+                        "magnifyingglass"
+                    },
+                    BLUE,
+                );
+                rect(b.x + 32., b.y, b.w - 42., b.h)
+            } else {
+                b
+            };
+            s.center(text, label, font, 0.34, WHITE);
         }
         self.win.view.set(s)
     }

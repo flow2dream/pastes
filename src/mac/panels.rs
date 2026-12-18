@@ -63,55 +63,7 @@ pub struct HistoryPanel {
     pub missing: Vec<String>,
     rows: [Vec<usize>; 2],
     hide_images: Option<bool>,
-}
-fn base(s: &mut Scene, r: Rect, t: Theme) {
-    let bg = if ui::reduce_transparency() {
-        t.bg.a(1.)
-    } else {
-        t.bg
-    };
-    s.tile(r.inset(0.6), 25., bg, t.line, 1.);
-    s.line(
-        &[pt(26., r.h - 1.), pt(r.w - 26., r.h - 1.)],
-        WHITE.a(0.35),
-        0.8,
-    );
-}
-fn circle(s: &mut Scene, r: Rect, icon: &'static str, c: Color) {
-    s.shadow(BLACK.a(0.13), 6., -2.);
-    s.oval(r, WHITE.a(0.92), 0.);
-    s.pop();
-    s.oval(r, WHITE.a(0.92), 1.);
-    s.icon(r.inset(r.w * 0.22), icon, c)
-}
-fn title(s: &mut Scene, t: Theme, r: Rect, icon: &'static str, text: &str, sub: &str) {
-    let y = r.h - 60.;
-    circle(s, rect(20., y, 40., 40.), icon, BLUE);
-    s.text(rect(73., y + 17., 300., 26.), text, 20., 0.50, t.ink);
-    s.text(rect(74., y - 2., 300., 20.), sub, 12., 0.18, t.sub);
-}
-fn round_button(
-    s: &mut Scene,
-    t: Theme,
-    r: Rect,
-    icon: &'static str,
-    active: bool,
-    cmd: Cmd,
-    tip: &str,
-) {
-    s.tile(
-        r,
-        r.h / 2.,
-        if active { BLUE.a(0.18) } else { t.card },
-        t.line,
-        0.8,
-    );
-    s.icon(
-        r.inset(r.w * 0.26),
-        icon,
-        if active { t.accent } else { t.sub },
-    );
-    s.hit(r, cmd, tip)
+    search_style: Option<(bool, bool)>,
 }
 fn scrollbar(s: &mut Scene, r: Rect, max: f64, scroll: f64, t: Theme) {
     if max > 1. {
@@ -124,27 +76,72 @@ fn scrollbar(s: &mut Scene, r: Rect, max: f64, scroll: f64, t: Theme) {
                 h,
             ),
             1.5,
-            t.sub.a(0.45),
-        )
+            t.scroll,
+        );
     }
 }
+fn hovered(win: &Window, r: Rect) -> bool {
+    win.visible() && r.contains(win.local())
+}
+fn section(s: &mut Scene, t: Theme, r: Rect, text: &str, icon: &'static str) {
+    let w = draw::text_width(text, 12.5, 0.34);
+    let cap = rect(r.x, r.center().y - 13., (w + 43.).min(r.w), 26.);
+    s.capsule(cap, t.badge());
+    s.icon(rect(cap.x + 10., cap.y + 6., 14., 14.), icon, WHITE);
+    s.text(
+        rect(cap.x + 30., cap.y, cap.w - 40., cap.h),
+        text,
+        12.5,
+        0.34,
+        WHITE,
+    );
+}
+fn search_appearance(field: &NSTextField, text: &str, t: Theme) {
+    field.setTextColor(Some(&WHITE.native()));
+    field.setAccessibilityLabel(Some(&ns(text)));
+    let font = NSFont::systemFontOfSize_weight(15., 0.23);
+    let color = t.secondary.native();
+    // Only the placeholder receives custom attributes. Keep the native editor
+    // for marked text, keyboard navigation and text selection.
+    unsafe {
+        let attrs = NSDictionary::from_slices(
+            &[NSFontAttributeName, NSForegroundColorAttributeName],
+            &[&*font as &AnyObject, &*color as &AnyObject],
+        );
+        let label = NSAttributedString::initWithString_attributes(
+            NSAttributedString::alloc(),
+            &ns(text),
+            Some(&attrs),
+        );
+        field.setPlaceholderAttributedString(Some(&label));
+    }
+}
+const HISTORY_WIDTH: f64 = 458.;
+const ROW: f64 = 80.;
+const SECTION: f64 = 35.;
 impl HistoryPanel {
     pub fn new() -> Self {
-        let h = 540_f64
+        let h = 602_f64
             .min(ui::active_screen().visibleFrame().size.height - 30.)
             .max(300.);
-        let win = Window::new(Id::History, rect(0., 0., 520., h));
+        let win = Window::new(Id::History, rect(0., 0., HISTORY_WIDTH, h));
         let search = NSTextField::initWithFrame(
             NSTextField::alloc(mt()),
-            nr(rect(48., h - 103., 420., 23.)),
+            nr(rect(67., h - 53., HISTORY_WIDTH - 242., 23.)),
+        );
+        search.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewMinYMargin | NSAutoresizingMaskOptions::ViewWidthSizable,
         );
         search.setEditable(true);
+        search.setAppearance(
+            NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref(),
+        );
         search.setSelectable(true);
         search.setBezeled(false);
         search.setDrawsBackground(false);
         search.setBordered(false);
         search.setFocusRingType(NSFocusRingType::None);
-        search.setFont(Some(&NSFont::systemFontOfSize(15.)));
+        search.setFont(Some(&NSFont::systemFontOfSize_weight(15., 0.23)));
         search.setUsesSingleLineMode(true);
         win.view.addSubview(&search);
         win.panel.setInitialFirstResponder(Some(&search));
@@ -160,6 +157,7 @@ impl HistoryPanel {
             missing: vec![],
             rows: Default::default(),
             hide_images: None,
+            search_style: None,
         }
     }
     pub fn show(&mut self, mouse: bool, anchor: Point) {
@@ -212,64 +210,66 @@ impl HistoryPanel {
         true
     }
     pub fn render(&mut self, p: &Prefs, snap: &Snapshot, thumbs: &Thumbs, notice: &str) {
-        let t = Theme::current();
+        self.render_with_theme(p, snap, thumbs, notice, Theme::current());
+    }
+    pub(super) fn render_with_theme(
+        &mut self,
+        p: &Prefs,
+        snap: &Snapshot,
+        thumbs: &Thumbs,
+        notice: &str,
+        t: Theme,
+    ) {
         let mut s = Scene::default();
         let bounds = self.win.bounds();
         let w = bounds.w;
         let h = bounds.h;
-        base(&mut s, bounds, t);
-        title(
-            &mut s,
-            t,
-            bounds,
-            "doc.on.clipboard.fill",
-            "Pastes",
-            p.l("剪贴板历史", "Clipboard history"),
-        );
-        if p.dev {
-            s.tile(
-                rect(186., h - 49., 44., 20.),
-                10.,
-                GOLD.a(0.12),
-                GOLD.a(0.5),
-                0.6,
-            );
-            s.center(
-                rect(186., h - 49., 44., 20.),
-                "DEV",
-                10.,
-                0.45,
-                Color(0xf38e0b, 1.),
-            )
+        t.panel(&mut s, bounds);
+        let top = h - 67.;
+        let bar = rect(15., top, w - 152., 52.);
+        s.capsule(bar, t.badge());
+        s.disc(rect(24., top + 9., 34., 34.), "magnifyingglass", BLUE);
+        let search_label = p.l("搜索剪贴板", "Search clipboard");
+        let style = (p.en, t.contrast);
+        if self.search_style != Some(style) {
+            // Keep a native marked-text session intact on hovers and scrolling.
+            search_appearance(&self.search, search_label, t);
+            self.search_style = Some(style);
         }
-        round_button(
-            &mut s,
-            t,
-            rect(w - 91., h - 52., 31., 31.),
-            if self.pinned { "pin.fill" } else { "pin" },
-            self.pinned,
-            Cmd::KeepPanel,
-            p.l("固定历史面板", "Keep panel open"),
-        );
-        round_button(
-            &mut s,
-            t,
-            rect(w - 48., h - 52., 31., 31.),
-            "slider.horizontal.3",
-            false,
-            Cmd::Settings,
-            p.l("设置", "Settings"),
-        );
-        s.tile(rect(17., h - 112., w - 34., 40.), 20., t.card, t.line, 1.);
-        s.icon(rect(29., h - 100., 15., 16.), "magnifyingglass", t.sub);
-        self.search.setPlaceholderString(Some(&ns(
-            p.l("搜索剪贴板历史…", "Search clipboard history…")
-        )));
-        self.search.setTextColor(Some(&t.ink.native()));
+        s.hit(bar, Cmd::FocusSearch, search_label);
         if !self.query.is_empty() {
-            let r = rect(w - 48., h - 104., 24., 24.);
-            s.icon(r.inset(4.), "xmark.circle.fill", t.sub);
+            let r = rect(bar.right() - 38., top + 12., 28., 28.);
+            s.disc(r.inset(5.), "xmark", Color(0x536477, 1.));
             s.hit(r, Cmd::ClearSearch, p.l("清除搜索", "Clear search"));
+        }
+        for (offset, icon, active, cmd, title) in [
+            (
+                128.,
+                if self.pinned { "pin.fill" } else { "pin" },
+                self.pinned,
+                Cmd::KeepPanel,
+                if self.pinned {
+                    p.l("取消固定面板", "Unpin panel")
+                } else {
+                    p.l("固定历史面板", "Keep panel open")
+                },
+            ),
+            (
+                67.,
+                "slider.horizontal.3",
+                false,
+                Cmd::Settings,
+                p.l("设置", "Settings"),
+            ),
+        ] {
+            let r = rect(w - offset, top, 52., 52.);
+            if active {
+                s.disc(r, icon, BLUE)
+            } else {
+                s.capsule(r, t.control(hovered(&self.win, r)));
+                s.icon(r.inset(15.), icon, WHITE);
+            }
+            s.hit(r, cmd, title);
         }
         let hide_images = p.hide && p.enabled && snap.library_error.is_none();
         if self.hide_images != Some(hide_images) {
@@ -297,147 +297,140 @@ impl HistoryPanel {
         let records = &self.rows;
         self.missing.clear();
         let count: usize = records.iter().map(Vec::len).sum();
-        let list = rect(6., 57., w - 12., h - 177.);
+        let list = rect(5., 60., w - 10., h - 132.);
         let full =
-            records.iter().filter(|r| !r.is_empty()).count() as f64 * 35. + count as f64 * 80.;
+            records.iter().filter(|g| !g.is_empty()).count() as f64 * SECTION + count as f64 * ROW;
         self.maximum = (full - list.h).max(0.);
         self.scroll = self.scroll.clamp(0., self.maximum);
         let mut y = list.top() + self.scroll;
         let mouse = self.win.local();
+        let visible = self.win.visible();
         s.clip(list, 0.);
-        for (section, group) in records.iter().enumerate() {
+        for (section_index, group) in records.iter().enumerate() {
             if group.is_empty() {
                 continue;
             }
-            let pinned = section == 0;
-            let heading = if pinned {
-                p.l("已固定", "Pinned")
+            let pinned = section_index == 0;
+            let (heading, icon) = if pinned {
+                (p.l("已固定", "Pinned"), "pin.fill")
             } else {
-                p.l("最近", "Recent")
+                (p.l("最近复制", "Recent"), "clock")
             };
-            y -= 35.;
-            s.text(
-                rect(24., y, 180., 35.),
-                format!("{heading}   {}", group.len()),
-                12.,
-                0.36,
-                t.sub,
-            );
-            let skip = (((y - list.top()) / 80.).max(0.) as usize).min(group.len());
-            y -= 80. * skip as f64;
+            y -= SECTION;
+            let header = rect(16., y + 1., w - 32., SECTION);
+            if header.clip(list).h > 0. {
+                section(
+                    &mut s,
+                    t,
+                    header,
+                    &format!("{heading}  ·  {}", group.len()),
+                    icon,
+                );
+            }
+            let skip = (((y - list.top()) / ROW).max(0.) as usize).min(group.len());
+            y -= ROW * skip as f64;
             let remaining = group.len() - skip;
-            let visible = ((list.h / 80.).ceil() as usize + 2).min(remaining);
-            for &index in &group[skip..skip + visible] {
+            let shown = ((list.h / ROW).ceil() as usize + 2).min(remaining);
+            for &index in &group[skip..skip + shown] {
                 let i = &snap.history[index];
-                y -= 80.;
-                let row = rect(15., y + 5., w - 30., 73.);
-                let clip = row.clip(list);
-                if clip.h <= 0. {
+                y -= ROW;
+                let row = rect(15., y + 8., w - 30., 72.);
+                let hit = row.clip(list);
+                if hit.h <= 0. {
                     continue;
                 }
-                let hover = self.win.visible() && clip.contains(mouse);
-                let color = if hover {
-                    BLUE.a(0.15)
-                } else if pinned {
-                    BLUE.a(0.08)
+                let hover = visible && hit.contains(mouse);
+                s.capsule(row, t.control(hover));
+                if hover {
+                    s.border(row.inset(1.), 35., WHITE.a(0.66), 1.);
+                }
+                let link = !i.image
+                    && (i.content.starts_with("https://") || i.content.starts_with("http://"));
+                let (kind, glyph, tint) = if i.image {
+                    (p.l("图片", "Image"), "photo", draw::TEAL)
+                } else if link {
+                    (p.l("链接", "Link"), "link", BLUE)
+                } else if i.rich {
+                    (p.l("富文本", "Rich text"), "textformat", draw::INDIGO)
                 } else {
-                    t.card
+                    (p.l("文本", "Text"), "doc.text", BLUE)
                 };
-                s.tile(
-                    row,
-                    21.,
-                    color,
-                    if hover { t.accent.a(0.5) } else { t.line },
-                    0.8,
-                );
+                let text = if i.image {
+                    kind.to_owned()
+                } else {
+                    i.content.chars().take(340).collect()
+                };
                 s.hit(
-                    clip,
+                    hit,
                     Cmd::Paste(i.id.clone()),
                     format!(
                         "{} · {}",
                         p.l("粘贴到原输入框", "Paste at cursor"),
-                        if i.image {
-                            p.l("图片", "Image").to_owned()
-                        } else {
-                            i.content.chars().take(80).collect()
-                        }
+                        text.chars().take(80).collect::<String>()
                     ),
                 );
-                let badge = rect(28., row.y + 15., 43., 43.);
+                let badge = rect(28., row.y + 13., 46., 46.);
                 if i.image
                     && let Some(im) = thumbs.get(&i.id)
                 {
                     let z = im.size();
-                    s.image(badge.fit(pt(z.width, z.height), true), im, 6.);
+                    s.fill(badge, 15., WHITE.a(0.18));
+                    s.clip(badge, 15.);
+                    // Center crop only the thumbnail. Pasting still uses the original bytes.
+                    let scale = (badge.w / z.width.max(1.)).max(badge.h / z.height.max(1.));
+                    let image = rect(0., 0., z.width * scale, z.height * scale).at(badge.center());
+                    s.image(image, im, 0.);
+                    s.pop();
+                    s.border(badge, 15., WHITE.a(0.52), 0.75);
                 } else {
                     if i.image {
                         self.missing.push(i.id.clone())
                     }
-                    circle(
-                        &mut s,
-                        badge,
-                        if i.image {
-                            "photo.fill"
-                        } else if i.rich {
-                            "doc.richtext.fill"
-                        } else {
-                            "doc.text.fill"
-                        },
-                        BLUE,
-                    )
+                    s.disc(badge, glyph, tint);
                 }
-                let head = if i.image {
-                    p.l("图片", "Image")
-                } else if i.rich {
-                    p.l("富文本", "Rich text")
-                } else {
-                    p.l("文本", "Text")
-                };
-                let text = if i.image {
-                    head.to_string()
-                } else {
-                    i.content.chars().take(340).collect()
-                };
-                let mut lines = text.lines().filter(|x| !x.trim().is_empty());
+                let mut lines = text.lines().map(str::trim).filter(|v| !v.is_empty());
                 let first = lines.next().unwrap_or("");
                 let second = lines.next();
                 let tw = w - 193.;
-                s.text(
-                    rect(
-                        83.,
-                        row.y + if second.is_some() { 45. } else { 35. },
-                        tw,
-                        21.,
-                    ),
-                    first,
-                    14.,
-                    0.29,
-                    t.ink,
-                );
-                if let Some(second) = second {
-                    s.text(rect(83., row.y + 26., tw, 20.), second, 13.5, 0.15, t.ink)
-                }
+                let x = 87.;
                 let time = NSDateFormatter::localizedStringFromDate_dateStyle_timeStyle(
                     &NSDate::dateWithTimeIntervalSince1970(i.timestamp),
                     NSDateFormatterStyle::NoStyle,
                     NSDateFormatterStyle::ShortStyle,
                 );
+                let meta = if i.image {
+                    time.to_string()
+                } else {
+                    format!("{kind}  ·  {time}")
+                };
+                let two = second.is_some();
                 s.text(
-                    rect(
-                        83.,
-                        row.y + if second.is_some() { 6. } else { 13. },
-                        tw,
-                        18.,
-                    ),
-                    format!("{head}   ·   {time}"),
-                    11.5,
-                    0.05,
-                    t.sub,
+                    rect(x, row.y + if two { 43. } else { 34. }, tw, 21.),
+                    first,
+                    15.,
+                    0.33,
+                    WHITE,
                 );
-                for (index, icon, cmd, tip) in [
+                if let Some(detail) = second {
+                    s.text(
+                        rect(x, row.y + 25., tw, 19.),
+                        detail,
+                        13.,
+                        0.14,
+                        t.secondary,
+                    );
+                }
+                s.text(
+                    rect(x, row.y + if two { 7. } else { 14. }, tw, 18.),
+                    meta,
+                    12.,
+                    0.15,
+                    t.secondary,
+                );
+                for (offset, name, cmd, label) in [
                     (
-                        0,
-                        if pinned { "pin.slash" } else { "pin" },
+                        96.,
+                        if pinned { "pin.fill" } else { "pin" },
                         Cmd::PinHistory(i.id.clone()),
                         if pinned {
                             p.l("取消固定", "Unpin")
@@ -446,44 +439,68 @@ impl HistoryPanel {
                         },
                     ),
                     (
-                        1,
+                        60.,
                         "xmark",
                         Cmd::DeleteHistory(i.id.clone()),
                         p.l("删除", "Delete"),
                     ),
                 ] {
-                    let r = rect(w - 96. + 37. * index as f64, row.center().y - 15., 30., 30.);
-                    round_button(&mut s, t, r, icon, pinned && index == 0, cmd, tip);
-                    s.hits.last_mut().unwrap().0 = r.clip(list);
+                    let r = rect(w - offset, row.center().y - 16., 32., 32.);
+                    let area = r.clip(list);
+                    if area.h <= 0. {
+                        continue;
+                    }
+                    let hot = visible && area.contains(mouse);
+                    let delete = matches!(cmd, Cmd::DeleteHistory(_));
+                    let selected = !delete && pinned;
+                    if hot || selected {
+                        s.oval(r.inset(1.), WHITE, 0.);
+                    } else if hover {
+                        s.oval(r.inset(1.), WHITE.a(0.14), 0.);
+                    }
+                    let c = if hot && delete {
+                        RED
+                    } else if selected || hot {
+                        BLUE
+                    } else {
+                        t.secondary
+                    };
+                    s.icon(r.inset(if delete { 10. } else { 8. }), name, c);
+                    s.hit(area, cmd, label);
                 }
             }
-            y -= 80. * (remaining - visible) as f64;
+            y -= ROW * (remaining - shown) as f64;
         }
         if count == 0 {
-            let y = list.center().y;
-            s.icon(
-                rect(w / 2. - 26., y + 14., 52., 52.),
-                if self.query.is_empty() {
-                    "doc.on.clipboard"
-                } else {
-                    "magnifyingglass"
-                },
-                t.accent,
-            );
+            let blank = self.query.is_empty();
+            let c = list.center();
+            let card = rect(0., 0., (w - 72.).min(366.), 168_f64.min(list.h - 2.)).at(c);
+            s.glass(card, 38., t.badge());
+            if list.h > 124. {
+                s.disc(
+                    rect(0., 0., 58., 58.).at(pt(c.x, c.y + 36.)),
+                    if blank {
+                        "doc.on.clipboard"
+                    } else {
+                        "magnifyingglass"
+                    },
+                    BLUE,
+                );
+            }
             s.center(
-                rect(30., y - 30., w - 60., 28.),
-                if self.query.is_empty() {
+                rect(25., c.y - 29., w - 50., 27.),
+                if blank {
                     p.l("暂无剪贴板历史", "No clipboard history")
                 } else {
                     p.l("没有匹配的记录", "No results")
                 },
                 18.,
-                0.36,
-                t.ink,
+                0.42,
+                WHITE,
             );
             s.center(
-                rect(30., y - 58., w - 60., 22.),
-                if self.query.is_empty() {
+                rect(25., c.y - 53., w - 50., 22.),
+                if blank {
                     p.l(
                         "复制文字或图片后，记录就会出现在这里",
                         "Copy some text or an image to get started",
@@ -492,457 +509,77 @@ impl HistoryPanel {
                     p.l("试试其他关键词", "Try a different keyword")
                 },
                 13.,
-                0.05,
-                t.sub,
+                0.13,
+                t.secondary,
             );
         }
         s.pop();
         scrollbar(&mut s, list, self.maximum, self.scroll, t);
-        s.tile(rect(14., 12., w - 28., 40.), 19., t.card, t.line, 0.9);
-        s.text(
-            rect(26., 12., 84., 40.),
-            format!("{} {}", count, p.l("项", "items")),
-            12.,
-            0.22,
-            t.sub,
-        );
-        round_button(
-            &mut s,
-            t,
-            rect(99., 18., 28., 28.),
-            "trash",
-            false,
+        let clear = rect(16., 13., 36., 36.);
+        s.capsule(clear, t.control(hovered(&self.win, clear)));
+        s.icon(clear.inset(10.), "trash", WHITE);
+        s.hit(
+            clear,
             Cmd::Clear,
             p.l("清除未固定记录", "Clear unpinned history"),
         );
+        let footer = rect(
+            60.,
+            13.,
+            w - if self.needs_paste_access { 241. } else { 76. },
+            36.,
+        );
+        s.capsule(footer, t.badge());
+        let text = rect(footer.x + 15., footer.y, footer.w - 30., footer.h);
         if self.needs_paste_access {
-            let button = rect(w - 174., 17., 152., 30.);
+            let r = rect(w - 173., 13., 157., 36.);
             let label = p.l("启用自动粘贴", "Enable auto-paste");
-            s.tile(button, 15., BLUE.a(0.13), BLUE.a(0.25), 0.8);
-            s.center(button, label, 12.5, 0.34, t.accent);
-            s.hit(button, Cmd::AutoPaste, label);
-            s.right(
-                rect(134., 12., w - 320., 40.),
+            s.capsule(
+                r,
+                if hovered(&self.win, r) {
+                    Color(0x005dbf, 1.)
+                } else {
+                    t.primary()
+                },
+            );
+            s.center(r, label, 13., 0.36, WHITE);
+            s.hit(r, Cmd::AutoPaste, label);
+            s.center(
+                text,
                 if notice.is_empty() {
                     p.l("需要辅助功能权限", "Accessibility required")
                 } else {
                     notice
                 },
-                12.,
-                0.2,
-                t.sub,
+                12.5,
+                0.23,
+                WHITE,
             );
         } else if notice.is_empty() {
+            s.icon(
+                rect(text.x, text.y + 10., 16., 16.),
+                "cursorarrow.click",
+                WHITE,
+            );
+            s.text(
+                rect(text.x + 23., text.y, text.w - 147., text.h),
+                p.l("单击粘贴到光标处", "Click to paste at cursor"),
+                12.5,
+                0.22,
+                WHITE,
+            );
             s.right(
-                rect(142., 12., w - 171., 40.),
-                format!(
-                    "{}     {}",
-                    p.l("单击粘贴到光标处", "Click to paste at cursor"),
-                    p.bindings[0].label()
-                ),
-                12.,
-                0.2,
-                t.sub,
-            )
+                rect(text.right() - 124., text.y, 124., text.h),
+                p.bindings[0].label(),
+                14.,
+                0.29,
+                WHITE,
+            );
         } else {
-            s.right(rect(136., 12., w - 163., 40.), notice, 12., 0.24, t.accent)
+            s.center(text, notice, 12.5, 0.24, WHITE);
         }
         self.win.view.set(s)
     }
 }
-pub struct Settings {
-    pub win: Window,
-    pub scroll: f64,
-    pub maximum: f64,
-    pub recording: Option<usize>,
-    pub access: access::Status,
-}
-impl Settings {
-    pub fn new() -> Self {
-        let f = rr(ui::active_screen().visibleFrame());
-        let r = rect(0., 0., 536., (f.h - 48.).clamp(380., 758.)).at(f.center());
-        Self {
-            win: Window::new(Id::Settings, r),
-            scroll: 0.,
-            maximum: 0.,
-            recording: None,
-            access: access::Status::default(),
-        }
-    }
-    pub fn refresh_permissions(&mut self, p: &Prefs) {
-        self.access = access::Status::read(p.isolated);
-    }
-    pub fn render(&mut self, p: &Prefs, updater: Option<&system::Updater>, notice: &str) {
-        let mut s = Scene::default();
-        let t = Theme::current();
-        let frame = self.win.bounds();
-        let h = frame.h;
-        let w = frame.w;
-        base(&mut s, frame, t);
-        title(
-            &mut s,
-            t,
-            frame,
-            "slider.horizontal.3",
-            p.l("设置", "Settings"),
-            p.display_name(),
-        );
-        s.tile(rect(w - 169., h - 54., 100., 28.), 14., t.card, t.line, 0.8);
-        s.center(
-            rect(w - 169., h - 54., 100., 28.),
-            format!("{} {}", p.l("版本", "Version"), env!("CARGO_PKG_VERSION")),
-            12.,
-            0.2,
-            t.sub,
-        );
-        round_button(
-            &mut s,
-            t,
-            rect(w - 55., h - 55., 30., 30.),
-            "xmark",
-            false,
-            Cmd::Close,
-            p.l("关闭", "Close"),
-        );
-        let list = rect(8., 12., w - 16., h - 91.);
-        let content = [222., 276., 438., 268., 164.].iter().sum::<f64>() + 4. * 14. + 16.;
-        self.maximum = (content - list.h).max(0.);
-        self.scroll = self.scroll.clamp(0., self.maximum);
-        s.clip(list, 0.);
-        let mut top = list.top() + self.scroll;
-        let group =
-            |s: &mut Scene, top: f64, height: f64, icon: &'static str, name: &str, c: Color| {
-                s.tile(
-                    rect(18., top - height, w - 36., height),
-                    23.,
-                    t.card,
-                    t.line,
-                    0.9,
-                );
-                circle(s, rect(34., top - 47., 30., 30.), icon, c);
-                s.text(rect(76., top - 47., w - 122., 30.), name, 15., 0.43, t.ink);
-            };
-        let row = |s: &mut Scene,
-                   y: f64,
-                   name: &str,
-                   sub: &str,
-                   cmd: Cmd,
-                   value: &str,
-                   flag: Option<bool>| {
-            let r = rect(30., y - 52., w - 60., 51.);
-            let hover = self.win.visible() && r.contains(self.win.local());
-            if hover {
-                s.fill(r, 12., BLUE.a(0.07))
-            }
-            s.text(
-                rect(
-                    37.,
-                    y - if sub.is_empty() { 36. } else { 25. },
-                    w - 213.,
-                    21.,
-                ),
-                name,
-                13.7,
-                0.18,
-                t.ink,
-            );
-            if !sub.is_empty() {
-                s.text(rect(37., y - 44., w - 210., 18.), sub, 11.5, 0., t.sub)
-            }
-            if let Some(on) = flag {
-                let b = rect(w - 81., y - 37., 41., 23.);
-                s.fill(b, 11.5, if on { BLUE } else { t.sub.a(0.32) });
-                s.shadow(BLACK.a(0.25), 2., -1.);
-                s.oval(
-                    rect(b.x + if on { 20. } else { 2. }, b.y + 2., 19., 19.),
-                    WHITE,
-                    0.,
-                );
-                s.pop();
-            } else {
-                let b = rect(w - 160., y - 40., 122., 30.);
-                let focus = matches!(cmd,Cmd::Record(n) if self.recording==Some(n));
-                s.tile(b, 15., if focus { BLUE } else { t.card }, t.line, 0.7);
-                s.center(b, value, 12.5, 0.27, if focus { WHITE } else { t.accent });
-            }
-            let hit = r.clip(list);
-            if hit.h > 0. {
-                let current = match flag {
-                    Some(true) => p.l("已开启", "On"),
-                    Some(false) => p.l("已关闭", "Off"),
-                    None => value,
-                };
-                s.hit(hit, cmd, format!("{name} · {current}"))
-            }
-        };
-        group(
-            &mut s,
-            top,
-            222.,
-            "gearshape.fill",
-            p.l("通用", "General"),
-            BLUE,
-        );
-        row(
-            &mut s,
-            top - 55.,
-            p.l("历史记录上限", "History limit"),
-            p.l("0 表示不限制数量", "0 means unlimited"),
-            Cmd::SetHistory,
-            &format!("{} {}", p.history, p.l("条", "items")),
-            None,
-        );
-        row(
-            &mut s,
-            top - 108.,
-            p.l("语言", "Language"),
-            "",
-            Cmd::Language,
-            p.l("简体中文  ⌄", "English  ⌄"),
-            None,
-        );
-        let (login, pending) = if p.isolated {
-            (false, false)
-        } else {
-            system::login_status()
-        };
-        row(
-            &mut s,
-            top - 161.,
-            p.l("登录时启动", "Launch at login"),
-            if pending {
-                p.l("需要在系统设置中批准", "Approval needed in System Settings")
-            } else {
-                ""
-            },
-            Cmd::Login,
-            "",
-            Some(login || pending),
-        );
-        top -= 236.;
-        group(
-            &mut s,
-            top,
-            276.,
-            "viewfinder",
-            p.l("截图与自动粘贴", "Screenshots & paste"),
-            Color(0xc143ef, 1.),
-        );
-        row(
-            &mut s,
-            top - 54.,
-            p.l("框选截图", "Take a screenshot"),
-            p.l(
-                "空格全屏，回车复制并挂上，Esc 取消",
-                "Space selects a screen. Esc cancels.",
-            ),
-            Cmd::Shot,
-            p.l("开始截图", "Capture"),
-            None,
-        );
-        row(
-            &mut s,
-            top - 107.,
-            p.l("自动粘贴权限", "Automatic paste"),
-            p.l(
-                "辅助功能 · 单击历史记录，粘贴到原光标处",
-                "Accessibility · Click a result to paste at cursor",
-            ),
-            Cmd::AutoPaste,
-            if self.access.paste {
-                p.l("已允许", "Allowed")
-            } else {
-                p.l("请求授权", "Allow…")
-            },
-            None,
-        );
-        row(
-            &mut s,
-            top - 160.,
-            p.l("截图权限", "Screen capture"),
-            p.l(
-                "录屏与系统录音 · 更改后请重新打开应用",
-                "Screen recording · Reopen after changes",
-            ),
-            Cmd::CapturePermission,
-            if self.access.capture {
-                p.l("已允许", "Allowed")
-            } else {
-                p.l("请求授权", "Allow…")
-            },
-            None,
-        );
-        row(
-            &mut s,
-            top - 213.,
-            p.l("当前运行的应用", "Running application"),
-            &format!("{}.app", p.display_name()),
-            Cmd::RevealApp,
-            p.l("在访达中显示", "Show in Finder"),
-            None,
-        );
-        top -= 290.;
-        group(
-            &mut s,
-            top,
-            438.,
-            "photo.stack.fill",
-            p.l("顶部图片架", "Capture shelf"),
-            BLUE,
-        );
-        let mut y = top - 54.;
-        for (name, key, on) in [
-            (
-                p.l("启用顶部截图架", "Enable capture shelf"),
-                system::ENABLED,
-                p.enabled,
-            ),
-            (
-                p.l("收集复制的图片", "Collect copied images"),
-                system::COPIED,
-                p.copied,
-            ),
-            (
-                p.l("在剪贴板列表中隐藏图片", "Hide images in history"),
-                system::HIDE,
-                p.hide,
-            ),
-            (
-                p.l("监听系统截图目录", "Watch system screenshot folder"),
-                system::WATCH,
-                p.watch,
-            ),
-            (
-                p.l("自适应当前屏幕宽度", "Fit current screen width"),
-                system::ADAPT,
-                p.adaptive,
-            ),
-        ] {
-            row(&mut s, y, name, "", Cmd::Toggle(key), "", Some(on));
-            y -= 48.;
-        }
-        row(
-            &mut s,
-            y,
-            p.l("图片架最多保留", "Retention limit"),
-            p.l(
-                "指定数量时固定项不占名额",
-                "Custom limits exclude pinned items",
-            ),
-            Cmd::SetShelf,
-            &if p.adaptive {
-                p.l("自适应", "Fit screen").to_owned()
-            } else {
-                format!("{} {}", p.shelf, p.l("项", "items"))
-            },
-            None,
-        );
-        for (i, (cmd, title)) in [
-            (Cmd::Shelf, p.l("显示图片架", "Show shelf")),
-            (Cmd::Import, p.l("导入文件…", "Import files…")),
-            (Cmd::Purge, p.l("清理已移除文件…", "Purge removed…")),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let r = rect(36. + i as f64 * 157., top - 405., 147., 35.);
-            s.tile(r, 16., t.card, t.line, 0.7);
-            s.center(r, title, 12.5, 0.25, if i == 2 { RED } else { t.accent });
-            if r.clip(list).h > 0. {
-                s.hit(r.clip(list), cmd, title)
-            }
-        }
-        top -= 452.;
-        group(
-            &mut s,
-            top,
-            268.,
-            "keyboard.fill",
-            p.l("全局快捷键", "Global shortcuts"),
-            Color(0x5953dd, 1.),
-        );
-        for (i, name) in [
-            p.l("剪贴板历史", "Clipboard history"),
-            p.l("顶部图片架", "Capture shelf"),
-            p.l("框选截图", "Screenshot"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let text = if self.recording == Some(i) {
-                p.l("请按快捷键…", "Press keys…").to_owned()
-            } else {
-                p.bindings[i].label()
-            };
-            row(
-                &mut s,
-                top - 52. - i as f64 * 50.,
-                name,
-                "",
-                Cmd::Record(i),
-                &text,
-                None,
-            )
-        }
-        row(
-            &mut s,
-            top - 201.,
-            p.l("恢复默认快捷键", "Default shortcuts"),
-            p.l(
-                "支持组合键或 F1–F20，Esc 取消录入",
-                "Use modifiers or F1–F20. Esc cancels.",
-            ),
-            Cmd::ResetKeys,
-            p.l("恢复默认", "Reset"),
-            None,
-        );
-        top -= 282.;
-        group(
-            &mut s,
-            top,
-            164.,
-            "arrow.triangle.2.circlepath",
-            p.l("软件更新", "Software update"),
-            Color(0x22996a, 1.),
-        );
-        row(
-            &mut s,
-            top - 50.,
-            p.l("自动检查更新", "Automatically check for updates"),
-            if p.dev {
-                p.l(
-                    "开发版不访问正式更新源",
-                    "Updates are disabled in development builds",
-                )
-            } else {
-                ""
-            },
-            Cmd::AutoUpdate,
-            "",
-            Some(updater.is_some_and(|u| u.auto())),
-        );
-        row(
-            &mut s,
-            top - 100.,
-            "Pastes",
-            p.l(
-                "本机保存 · 开源软件 · MIT 许可",
-                "Local storage · Open source · MIT",
-            ),
-            Cmd::Update,
-            if p.dev {
-                p.l("项目主页", "Project page")
-            } else {
-                p.l("检查更新…", "Check now…")
-            },
-            None,
-        );
-        s.pop();
-        scrollbar(&mut s, list, self.maximum, self.scroll, t);
-        if !notice.is_empty() {
-            s.fill(rect(27., 17., w - 54., 40.), 18., Color(0x1a2538, 0.96));
-            s.center(rect(37., 17., w - 74., 40.), notice, 12., 0.25, WHITE)
-        }
-        self.win.view.set(s);
-    }
-}
+mod settings;
+pub use settings::Settings;

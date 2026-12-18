@@ -28,7 +28,7 @@ pub struct App {
     pub thumbs: panels::Thumbs,
     pub notice: String,
     pub epoch: u64,
-    dark: bool,
+    theme: Theme,
     source_click: Option<(i32, Point, Instant)>,
     pub presentation_epoch: u64,
     pub keys: hotkeys::Hotkeys,
@@ -111,7 +111,7 @@ impl App {
             epoch: 0,
             source_click: None,
             presentation_epoch: 0,
-            dark: Theme::current().dark,
+            theme: Theme::current(),
             keys: hotkeys::Hotkeys::new(isolated)?,
             updater: None,
             focus,
@@ -266,6 +266,23 @@ impl App {
             self.render_shelf()
         }
     }
+    fn refresh_appearance(&mut self) {
+        self.refresh();
+        for ed in self.editors.values() {
+            ed.render(&self.prefs);
+        }
+        for picture in self.floats.values() {
+            picture.render(&self.prefs);
+        }
+        for movie in self.movies.values() {
+            movie.render(&self.prefs);
+        }
+        if let Some(log) = &mut self.trace.zoom
+            && log.win.visible()
+        {
+            log.render(&self.prefs);
+        }
+    }
     fn render_history(&mut self) {
         self.history
             .render(&self.prefs, &self.snap, &self.thumbs, &self.notice);
@@ -409,7 +426,7 @@ impl App {
         }
         if self.last_refresh.elapsed() > Duration::from_secs(1) {
             self.last_refresh = now;
-            let dark = Theme::current().dark;
+            let theme = Theme::current();
             if self.settings.win.visible() {
                 self.settings.refresh_permissions(&self.prefs);
             }
@@ -422,12 +439,9 @@ impl App {
                 self.notice.clear();
                 self.render_history();
             }
-            if dark != self.dark {
-                self.dark = dark;
-                self.refresh();
-                for ed in self.editors.values() {
-                    ed.render(&self.prefs)
-                }
+            if theme != self.theme {
+                self.theme = theme;
+                self.refresh_appearance();
             } else if self.settings.win.visible() {
                 self.settings
                     .render(&self.prefs, self.updater.as_ref(), &self.notice)
@@ -894,6 +908,7 @@ impl App {
                 self.history.pinned = !self.history.pinned;
                 self.refresh()
             }
+            Cmd::FocusSearch => self.history.focus_search(),
             Cmd::ClearSearch => {
                 self.history.search.setStringValue(&ns(""));
                 self.history.check_query();
@@ -922,7 +937,7 @@ impl App {
             Cmd::Language => {
                 self.prefs.en = !p.en;
                 self.prefs.save();
-                self.refresh()
+                self.refresh_appearance()
             }
             Cmd::Login => {
                 if !p.isolated {

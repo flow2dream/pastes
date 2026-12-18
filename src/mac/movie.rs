@@ -84,48 +84,108 @@ impl Drop for Movie {
         }
     }
 }
+const MEDIA_INSET: f64 = 10.;
+const HEADER: f64 = 68.;
+fn player_frame(b: Rect) -> Rect {
+    rect(
+        MEDIA_INSET,
+        MEDIA_INSET,
+        b.w - 2. * MEDIA_INSET,
+        b.h - HEADER - MEDIA_INSET,
+    )
+}
 impl Movie {
-    fn render(&self, p: &Prefs) {
+    pub(super) fn render(&self, p: &Prefs) {
         let mut s = Scene::default();
         let b = self.win.bounds();
-        s.tile(b.inset(1.), 16., Color(0x151922, 1.), WHITE.a(0.25), 1.);
-        let y = b.h - 42.;
-        s.icon(rect(17., y + 13., 17., 17.), "film.fill", WHITE);
+        let t = Theme::current();
+        t.panel(&mut s, b);
+        let f = player_frame(b);
+        s.tile(f.inset(-1.), 18., BLACK, WHITE.a(0.75), 1.3);
+        let y = b.h - 57.;
+        let close = rect(b.w - 56., y, 46., 46.);
+        let action = rect(close.x - 150., y, 142., 46.);
+        let title = rect(MEDIA_INSET, y, action.x - MEDIA_INSET - 8., 46.);
+        s.capsule(title, t.card);
+        s.disc(
+            rect(title.x + 7., y + 7., 32., 32.),
+            if self.floating { "pip" } else { "film" },
+            BLUE,
+        );
         s.text(
-            rect(45., y, 235., 42.),
+            rect(title.x + 49., y, title.w - 62., title.h),
             if self.floating {
                 p.l("悬浮播放", "Floating player")
             } else {
                 p.l("视频播放与裁剪", "Playback and trim")
             },
-            14.,
-            0.3,
+            15.,
+            0.33,
             WHITE,
         );
-        let action = rect(b.w - 185., y + 6., 132., 30.);
-        let enabled = self.ready && self.export.is_none() && self.trimming.is_none();
-        s.fill(action, 15., if enabled { BLUE } else { WHITE.a(0.15) });
-        s.center(
-            action,
-            if self.export.is_some() {
-                p.l("正在导出…", "Exporting…")
-            } else if self.trimming.is_some() {
-                p.l("裁剪中…", "Trimming…")
-            } else {
-                p.l("裁剪为副本", "Trim a copy")
-            },
-            12.5,
-            0.3,
-            WHITE,
-        );
+        let enabled =
+            self.ready && !self.failed && self.export.is_none() && self.trimming.is_none();
+        let text = if self.failed {
+            p.l("播放失败", "Failed")
+        } else if self.export.is_some() {
+            p.l("正在导出…", "Exporting…")
+        } else if self.trimming.is_some() {
+            p.l("裁剪中…", "Trimming…")
+        } else if !self.ready {
+            p.l("正在载入…", "Loading…")
+        } else {
+            p.l("裁剪为副本", "Trim a copy")
+        };
+        s.capsule(action, if enabled { t.control(true) } else { t.card });
+        let icon = rect(action.x + 8., y + 8., 30., 30.);
         if enabled {
-            s.hit(action, Cmd::Trim, "Trim")
+            s.disc(icon, "scissors", BLUE);
+            s.hit(action, Cmd::Trim, text);
+        } else {
+            s.icon(
+                icon.inset(6.),
+                if self.failed {
+                    "exclamationmark.triangle"
+                } else {
+                    "hourglass"
+                },
+                t.secondary,
+            );
         }
-        let close = rect(b.w - 40., y + 6., 30., 30.);
-        s.oval(close, WHITE.a(0.14), 0.);
-        s.icon(close.inset(8.), "xmark", WHITE);
+        s.center(
+            rect(action.x + 40., y, action.w - 50., action.h),
+            text,
+            13.,
+            0.29,
+            if enabled { WHITE } else { t.secondary },
+        );
+        s.capsule(close, t.card);
+        s.icon(close.inset(14.), "xmark", WHITE);
         s.hit(close, Cmd::Close, p.l("关闭", "Close"));
         self.win.view.set(s)
+    }
+    pub(super) fn check_ui(&mut self, p: &Prefs, dir: &Path) -> Result<()> {
+        assert!(p.isolated && !self.win.visible());
+        let b = self.win.bounds();
+        let f = rr(self.view.frame());
+        assert_eq!(f, player_frame(b));
+        assert!((f.w * 9. / 16. - f.h).abs() < 1.);
+        assert!(self.win.view.rect(&Cmd::Trim).is_none());
+        self.ready = true;
+        self.render(p);
+        for cmd in [Cmd::Close, Cmd::Trim] {
+            let rect = self.win.view.rect(&cmd).expect("visible playback control");
+            assert!(rect.y > f.top());
+            assert_eq!(self.win.view.hit(rect.center()), Some(cmd));
+        }
+        self.win.snapshot(&dir.join(if self.floating {
+            "movie-floating.png"
+        } else {
+            "movie.png"
+        }))?;
+        self.ready = false;
+        self.render(p);
+        Ok(())
     }
     fn trim(&mut self) -> Result<()> {
         if self.export.is_some() || self.trimming.is_some() {
@@ -226,12 +286,19 @@ impl App {
     pub fn open_movie(&mut self, file: &Path, floating: bool) -> Result<()> {
         let n = self.next();
         let screen = rr(ui::active_screen().visibleFrame());
-        let w = if floating { 520. } else { 760. };
-        let r = rect(0., 0., w, w * 9. / 16. + 44.)
-            .at(screen.center())
-            .inside(screen);
+        let max_width: f64 = if floating { 520. } else { 760. };
+        let w = max_width
+            .min(screen.w - 2. * MEDIA_INSET)
+            .min((screen.h - HEADER - MEDIA_INSET) * 16. / 9.);
+        let r = rect(
+            0.,
+            0.,
+            w + 2. * MEDIA_INSET,
+            (w * 9. / 16.).floor() + HEADER + MEDIA_INSET,
+        )
+        .at(screen.center());
         let win = Window::new(Id::Movie(n), r);
-        let f = rect(1., 1., r.w - 2., r.h - 43.);
+        let f = player_frame(win.bounds());
         let (player, view) = unsafe {
             let player = AVPlayer::playerWithURL(&url(file), mt());
             let view = AVPlayerView::initWithFrame(AVPlayerView::alloc(mt()), nr(f));
@@ -243,6 +310,11 @@ impl App {
             });
             (player, view)
         };
+        view.setWantsLayer(true);
+        if let Some(layer) = view.layer() {
+            layer.setCornerRadius(17.);
+            layer.setMasksToBounds(true);
+        }
         win.view.addSubview(&view);
         let m = Movie {
             win,
