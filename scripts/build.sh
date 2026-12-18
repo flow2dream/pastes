@@ -21,8 +21,9 @@ case "$variant" in
             app_name="Pastes Rust Debug"
             bundle_identifier="com.pastes.app.pastes.rust.debug"
         else
-            app_name="Pastes Rust"
-            bundle_identifier="com.pastes.app.pastes.rust"
+            source "$project_dir/scripts/trial.sh"
+            app_name="$trial_name"
+            bundle_identifier="$trial_id"
         fi
         development_build=true
         automatic_checks=false

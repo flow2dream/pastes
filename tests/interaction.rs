@@ -50,27 +50,123 @@ fn clipboard_filters_privacy_and_file_types() {
     assert!(!image_path(Path::new("thumbnails.png/普通文件.pdf")));
     assert!(!movie_path(Path::new("film.mp4.txt")));
 }
+fn selection(focus: &mut Focus, generation: isize) -> PendingPaste {
+    focus.observe(91, 89);
+    PendingPaste {
+        intent: focus.begin().unwrap(),
+        generation,
+        started: std::time::Instant::now(),
+    }
+}
+fn check_paste(
+    focus: &mut Focus,
+    p: PendingPaste,
+    front: i32,
+    generation: isize,
+    free: bool,
+    ms: u64,
+) -> PasteStep {
+    focus.poll(
+        p,
+        front,
+        89,
+        generation,
+        free,
+        p.started + Duration::from_millis(ms),
+    )
+}
 #[test]
 fn auto_paste_is_bound_to_the_user_chosen_process_and_generation() {
     let mut focus = Focus::default();
-    assert!(focus.arm(1).is_none());
-    focus.observe(91, 89);
     focus.observe(89, 89);
-    let serial = focus.arm(50).unwrap();
-    assert!(!focus.ready(serial, 91, 51));
-    assert!(!focus.ready(serial, 91, 50));
-    let first = focus.arm(51).unwrap();
-    let second = focus.arm(52).unwrap();
-    assert!(!focus.ready(first, 91, 51));
-    assert!(focus.ready(second, 91, 52));
-    assert!(!focus.ready(second, 91, 52));
-    let serial = focus.arm(55).unwrap();
+    focus.observe(0, 89);
+    assert!(focus.begin().is_none());
+    let p = selection(&mut focus, 50);
+    assert_eq!(
+        check_paste(&mut focus, p, 91, 51, true, 40),
+        PasteStep::Cancel
+    );
+    assert_eq!(
+        check_paste(&mut focus, p, 91, 50, true, 60),
+        PasteStep::Cancel
+    );
+    let first = selection(&mut focus, 51);
+    let second = selection(&mut focus, 52);
+    assert_eq!(
+        check_paste(&mut focus, first, 91, 51, true, 40),
+        PasteStep::Cancel
+    );
+    assert_eq!(
+        check_paste(&mut focus, second, 91, 52, true, 40),
+        PasteStep::Deliver
+    );
+    assert_eq!(
+        check_paste(&mut focus, second, 91, 52, true, 60),
+        PasteStep::Cancel
+    );
+}
+#[test]
+fn paste_waits_for_the_target_and_for_search_or_modifiers_to_release() {
+    let mut focus = Focus::default();
+    let p = selection(&mut focus, 12);
+    focus.observe(89, 89);
+    for (ms, front, free) in [
+        (1, 91, true),
+        (30, 89, true),
+        (90, 0, true),
+        (475, 91, false),
+    ] {
+        assert_eq!(
+            check_paste(&mut focus, p, front, 12, free, ms),
+            PasteStep::Wait
+        );
+    }
+    assert_eq!(
+        check_paste(&mut focus, p, 91, 12, true, 520),
+        PasteStep::Deliver
+    );
+    assert_eq!(
+        check_paste(&mut focus, p, 91, 12, true, 560),
+        PasteStep::Cancel
+    );
+}
+#[test]
+fn paste_does_not_follow_a_different_app_even_when_the_first_app_returns() {
+    let mut focus = Focus::default();
+    let p = selection(&mut focus, 55);
     focus.observe(93, 89);
     focus.observe(91, 89);
-    assert!(!focus.ready(serial, 91, 55));
-    let serial = focus.arm(80).unwrap();
+    assert!(!focus.current(p.intent));
+    let p = selection(&mut focus, 56);
+    assert_eq!(
+        check_paste(&mut focus, p, 93, 56, true, 4),
+        PasteStep::Cancel
+    );
+    assert_eq!(
+        check_paste(&mut focus, p, 91, 56, true, 45),
+        PasteStep::Cancel
+    );
+    let p = selection(&mut focus, 57);
     focus.cancel();
-    assert!(!focus.ready(serial, 91, 80));
+    assert_eq!(
+        check_paste(&mut focus, p, 91, 57, true, 60),
+        PasteStep::Cancel
+    );
+}
+#[test]
+fn stalled_activation_or_a_late_run_loop_cannot_trigger_a_delayed_paste() {
+    let mut focus = Focus::default();
+    for (front, free) in [(0, false), (89, false), (91, false), (91, true)] {
+        let p = selection(&mut focus, 73);
+        assert_eq!(
+            check_paste(&mut focus, p, front, 73, free, 800),
+            PasteStep::TimedOut
+        );
+        assert_eq!(
+            check_paste(&mut focus, p, 91, 73, true, 810),
+            PasteStep::Cancel
+        );
+    }
 }
 #[test]
 fn modifier_labels_and_function_keys() {

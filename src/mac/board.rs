@@ -351,7 +351,7 @@ impl Drop for Board {
         }
     }
 }
-fn paste_events() -> Option<[objc2_core_foundation::CFRetained<CGEvent>; 2]> {
+pub(super) fn paste_events() -> Option<[objc2_core_foundation::CFRetained<CGEvent>; 2]> {
     use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
     let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)?;
     let events = [
@@ -363,21 +363,40 @@ fn paste_events() -> Option<[objc2_core_foundation::CFRetained<CGEvent>; 2]> {
     }
     Some(events)
 }
-/// Bind the paste to the process the user selected. Never inject into a different foreground app.
-pub fn paste(pid: i32) -> bool {
-    if !CGPreflightPostEventAccess() || pid <= 0 || pid == std::process::id() as i32 {
-        return false;
+/// Release the same key in the same application even if another click cancels
+/// pending work. Dropping the timer queue on orderly shutdown also releases it.
+pub struct PasteKey {
+    app: R<NSRunningApplication>,
+    up: objc2_core_foundation::CFRetained<CGEvent>,
+}
+impl Drop for PasteKey {
+    fn drop(&mut self) {
+        if !self.app.isTerminated() {
+            CGEvent::post_to_pid(self.app.processIdentifier(), Some(&self.up));
+        }
     }
-    let Some(events) = paste_events() else {
-        return false;
-    };
-    if ui::front() != pid {
-        return false;
+}
+/// Recheck both identities immediately before the only key-down. Never send
+/// a global shortcut or retry the same paste after an unacknowledged post.
+pub fn paste(
+    app: &R<NSRunningApplication>,
+    pb: &NSPasteboard,
+    generation: isize,
+) -> Option<PasteKey> {
+    let pid = app.processIdentifier();
+    if pid <= 0 || pid == std::process::id() as i32 || !CGPreflightPostEventAccess() {
+        return None;
     }
-    for e in &events {
-        CGEvent::post_to_pid(pid, Some(e));
+    let [down, up] = paste_events()?;
+    if app.isTerminated() || !app.isActive() || pb.changeCount() != generation || ui::front() != pid
+    {
+        return None;
     }
-    true
+    CGEvent::post_to_pid(pid, Some(&down));
+    Some(PasteKey {
+        app: app.clone(),
+        up,
+    })
 }
 pub fn check() -> Result<()> {
     // Validate the pair locally. Calling post_to_pid is deliberately excluded.

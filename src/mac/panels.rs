@@ -56,6 +56,7 @@ pub struct HistoryPanel {
     pub search: R<NSTextField>,
     pub query: String,
     pub pinned: bool,
+    pub needs_paste_access: bool,
     pub scroll: f64,
     pub maximum: f64,
     pub first: Option<String>,
@@ -152,6 +153,7 @@ impl HistoryPanel {
             search,
             query: String::new(),
             pinned: false,
+            needs_paste_access: false,
             scroll: 0.,
             maximum: 0.,
             first: None,
@@ -173,10 +175,27 @@ impl HistoryPanel {
             .setFrameOrigin(np(rect(p.x - r.w * 0.5, p.y - r.h - 6., r.w, r.h)
                 .inside(v.inset(6.))
                 .origin()));
-        ui::activate();
-        self.win.show(true);
+        // A nonactivating panel can edit a query without activating Pastes.
+        // Menu bar clicks leave the destination's insertion point untouched.
+        self.win.show(mouse);
+        if mouse {
+            self.focus_search();
+        }
+    }
+    pub fn focus_search(&self) {
+        self.win.panel.makeKeyWindow();
         self.win.panel.makeFirstResponder(Some(&self.search));
         unsafe { self.search.selectText(None) };
+    }
+    pub fn release_for_paste(&self) {
+        if !self.pinned {
+            self.win.hide();
+        } else if self.win.panel.isKeyWindow() {
+            // An active field editor in a nonactivating panel can hold keyboard
+            // focus even though NSWorkspace still reports the external app.
+            self.win.hide();
+            self.win.show(false);
+        }
     }
     /// Discard row indices when the owning snapshot or search term changes.
     pub fn invalidate(&mut self) {
@@ -336,7 +355,7 @@ impl HistoryPanel {
                     Cmd::Paste(i.id.clone()),
                     format!(
                         "{} · {}",
-                        p.l("复制并粘贴", "Copy and paste"),
+                        p.l("粘贴到原输入框", "Paste at cursor"),
                         if i.image {
                             p.l("图片", "Image").to_owned()
                         } else {
@@ -496,12 +515,29 @@ impl HistoryPanel {
             Cmd::Clear,
             p.l("清除未固定记录", "Clear unpinned history"),
         );
-        if notice.is_empty() {
+        if self.needs_paste_access {
+            let button = rect(w - 174., 17., 152., 30.);
+            let label = p.l("启用自动粘贴", "Enable auto-paste");
+            s.tile(button, 15., BLUE.a(0.13), BLUE.a(0.25), 0.8);
+            s.center(button, label, 12.5, 0.34, t.accent);
+            s.hit(button, Cmd::AutoPaste, label);
+            s.right(
+                rect(134., 12., w - 320., 40.),
+                if notice.is_empty() {
+                    p.l("需要辅助功能权限", "Accessibility required")
+                } else {
+                    notice
+                },
+                12.,
+                0.2,
+                t.sub,
+            );
+        } else if notice.is_empty() {
             s.right(
                 rect(142., 12., w - 171., 40.),
                 format!(
                     "{}     {}",
-                    p.l("单击粘贴", "Click to paste"),
+                    p.l("单击粘贴到光标处", "Click to paste at cursor"),
                     p.bindings[0].label()
                 ),
                 12.,
@@ -709,8 +745,8 @@ impl Settings {
             top - 107.,
             p.l("自动粘贴权限", "Automatic paste"),
             p.l(
-                "辅助功能 · 允许向目标应用发送 ⌘V",
-                "Accessibility · Send ⌘V to the target app",
+                "辅助功能 · 单击历史记录，粘贴到原光标处",
+                "Accessibility · Click a result to paste at cursor",
             ),
             Cmd::AutoPaste,
             if self.access.paste {

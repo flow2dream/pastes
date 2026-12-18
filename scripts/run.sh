@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 configuration="${1:-release}"
 case "$configuration" in
     debug|Debug) configuration_dir=Debug; app_name="Pastes Rust Debug" ;;
-    release|Release) configuration_dir=Release; app_name="Pastes Rust" ;;
+    release|Release) source ./scripts/trial.sh; configuration_dir=Release; app_name="$trial_name" ;;
     *) echo 'Usage: scripts/run.sh [debug|release]' >&2; exit 2 ;;
 esac
 

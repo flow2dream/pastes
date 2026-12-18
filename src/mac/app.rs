@@ -34,6 +34,7 @@ pub struct App {
     pub keys: hotkeys::Hotkeys,
     pub updater: Option<system::Updater>,
     pub focus: Focus,
+    pub test_input: Option<R<NSTextView>>,
     pub pending: usize,
     worker: Worker,
     tx: mpsc::Sender<Reply>,
@@ -68,16 +69,10 @@ impl Drop for App {
 impl App {
     pub fn start(hub: R<Hub>, isolated: bool, root: Option<PathBuf>) -> Result<Self> {
         let p = Prefs::load(isolated);
-        if !isolated
-            && p.dev
-            && !p.debug
-            && NSRunningApplication::runningApplicationsWithBundleIdentifier(&ns(system::DEV))
-                .iter()
-                .any(|app| !app.isTerminated())
-        {
+        if !isolated && p.dev && !p.debug && system::other_trial_running() {
             return Err(p.l(
-                "Pastes Dev 仍在使用开发版历史。请先保存编辑并从菜单栏退出 Pastes Dev，再打开 Pastes Rust。",
-                "Pastes Dev is using the same history. Save your edits, quit it from the menu bar, then open Pastes Rust.",
+                "旧版 Pastes 正在使用这份历史。请先保存编辑，右键菜单栏的锤子并退出旧版，再打开新版。",
+                "Another Pastes trial is using this history. Save your edits, quit it from the hammer menu, then open this version.",
             ).into());
         }
         let trace = trace::Trace::load(&p)?;
@@ -120,6 +115,7 @@ impl App {
             keys: hotkeys::Hotkeys::new(isolated)?,
             updater: None,
             focus,
+            test_input: None,
             pending: 0,
             worker,
             tx,
@@ -417,6 +413,15 @@ impl App {
             if self.settings.win.visible() {
                 self.settings.refresh_permissions(&self.prefs);
             }
+            if self.history.win.visible()
+                && self.history.needs_paste_access
+                && !self.prefs.isolated
+                && CGPreflightPostEventAccess()
+            {
+                self.history.needs_paste_access = false;
+                self.notice.clear();
+                self.render_history();
+            }
             if dark != self.dark {
                 self.dark = dark;
                 self.refresh();
@@ -533,11 +538,18 @@ impl App {
             .as_ref()
             .map(|h| h.anchor())
             .unwrap_or_else(|| rr(ui::active_screen().visibleFrame()).center());
+        self.history.needs_paste_access = !self.prefs.isolated && !CGPreflightPostEventAccess();
         self.history.show(mouse, anchor);
         self.render_history();
     }
     fn history_copy(&mut self, key: String, paste: bool) {
-        let target = self.focus.target;
+        // A pinned panel may stay open across app switches. Capture the current
+        // destination now, never at the end of the asynchronous SQLite read.
+        if paste && self.history.pinned && !self.prefs.isolated {
+            self.focus.observe(ui::front(), std::process::id() as i32);
+        }
+        let intent = self.focus.begin();
+        let target = intent.map(|i| i.pid);
         self.trace.event(
             if paste {
                 "paste_requested"
@@ -548,12 +560,11 @@ impl App {
             None,
         );
         let request = self.board.request();
-        self.focus.cancel();
         self.queue(
             false,
             move |s| board::Prepared::new(s.history.detail(&key)?),
             move |a, r| {
-                if paste && a.focus.target != target {
+                if paste && intent.is_some_and(|i| !a.focus.current(i)) {
                     a.trace.event("paste_cancelled", target, None);
                     return;
                 }
@@ -565,79 +576,15 @@ impl App {
                     Ok(None) => a.trace.event("copy_cancelled", target, None),
                     Ok(Some(g)) => {
                         a.trace.event("copy_written", target, Some(g));
-                        if !paste || a.prefs.isolated {
+                        if !paste || a.trace.board.is_some() {
                             a.note(a.prefs.l("已复制", "Copied"));
-                            return;
-                        }
-                        if !CGPreflightPostEventAccess() {
-                            a.trace.event("paste_permission_denied", target, Some(g));
+                        } else if let Some(intent) = intent {
+                            a.start_paste(intent, g);
+                        } else {
                             a.note(a.prefs.l(
-                                "已复制。请在设置中允许自动粘贴",
-                                "Copied. Allow automatic paste in Settings.",
+                                "请先点目标输入框，再选择记录",
+                                "Focus an input first, then choose the item.",
                             ));
-                            return;
-                        }
-                        if target.is_none() || a.focus.target != target {
-                            a.note(
-                                a.prefs
-                                    .l("已复制，请用 ⌘V 粘贴", "Copied. Press ⌘V to paste"),
-                            );
-                            return;
-                        }
-                        let Some(pid) = target else { return };
-                        let Some(app) =
-                            NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
-                        else {
-                            return;
-                        };
-                        if app.isTerminated() {
-                            return;
-                        }
-                        let current = ui::front();
-                        if current != std::process::id() as i32 && current != pid {
-                            return;
-                        }
-                        if !a.history.pinned {
-                            a.history.win.hide();
-                        }
-                        if current != pid {
-                            // Explicitly cooperate with the target when the menu bar panel
-                            // has taken focus. The actual frontmost PID is checked again below.
-                            NSApplication::sharedApplication(mt())
-                                .yieldActivationToApplication(&app);
-                        }
-                        if current != pid
-                            && !app.activateFromApplication_options(
-                                &NSRunningApplication::currentApplication(),
-                                NSApplicationActivationOptions::empty(),
-                            )
-                        {
-                            a.note(
-                                a.prefs
-                                    .l("已复制，请用 ⌘V 粘贴", "Copied. Press ⌘V to paste"),
-                            );
-                            return;
-                        }
-                        if let Some(serial) = a.focus.arm(g) {
-                            a.after(460, move |a| {
-                                if a.focus
-                                    .ready(serial, ui::front(), a.board.raw.changeCount())
-                                    && !app.isTerminated()
-                                {
-                                    let posted = board::paste(pid);
-                                    a.trace.event(
-                                        if posted {
-                                            "paste_posted"
-                                        } else {
-                                            "paste_blocked"
-                                        },
-                                        target,
-                                        Some(g),
-                                    );
-                                } else {
-                                    a.trace.event("paste_cancelled", target, Some(g));
-                                }
-                            });
                         }
                     }
                 }
@@ -760,6 +707,9 @@ impl App {
         Ok(())
     }
     fn mouse(&mut self, id: Id, k: Mouse, p: Point, event: &NSEvent) -> Result<()> {
+        if matches!(k, Mouse::Down | Mouse::Right) {
+            self.focus.cancel();
+        }
         if k == Mouse::Down && !matches!(id, Id::Floating(_) | Id::ZoomLog) {
             self.deselect()
         }
@@ -892,6 +842,7 @@ impl App {
             Cmd::History => self.toggle_history(true),
             Cmd::Quit => self.quit = true,
             Cmd::Settings => {
+                self.focus.cancel();
                 self.history.win.hide();
                 self.hide_shelf();
                 self.notice.clear();
@@ -946,10 +897,7 @@ impl App {
             Cmd::ClearSearch => {
                 self.history.search.setStringValue(&ns(""));
                 self.history.check_query();
-                self.history
-                    .win
-                    .panel
-                    .makeFirstResponder(Some(&self.history.search));
+                self.history.focus_search();
                 self.refresh()
             }
             Cmd::Clear => {
@@ -1000,6 +948,7 @@ impl App {
             Cmd::AutoPaste | Cmd::CapturePermission => {
                 access::request(&p, cmd == Cmd::CapturePermission);
                 self.settings.refresh_permissions(&p);
+                self.history.needs_paste_access = !p.isolated && !self.settings.access.paste;
                 self.refresh()
             }
             Cmd::RevealApp => access::reveal(&p),

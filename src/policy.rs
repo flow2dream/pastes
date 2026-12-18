@@ -185,11 +185,30 @@ pub enum Conflict {
     Reserved,
     Duplicate,
 }
+/// Capture the destination before the asynchronous history lookup. A change of
+/// intent invalidates even a lookup that has not written to the clipboard yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasteIntent {
+    pub pid: i32,
+    revision: u64,
+}
+#[derive(Debug, Clone, Copy)]
+pub struct PendingPaste {
+    pub intent: PasteIntent,
+    pub generation: isize,
+    pub started: std::time::Instant,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteStep {
+    Wait,
+    Deliver,
+    Cancel,
+    TimedOut,
+}
 #[derive(Debug, Default)]
 pub struct Focus {
     pub target: Option<i32>,
-    pending: Option<(u64, i32, isize)>,
-    serial: u64,
+    revision: u64,
 }
 impl Focus {
     pub fn observe(&mut self, front: i32, own: i32) {
@@ -197,24 +216,56 @@ impl Focus {
             return;
         }
         if self.target != Some(front) {
-            self.cancel()
+            self.cancel();
+            self.target = Some(front);
         }
-        self.target = Some(front);
     }
-    pub fn arm(&mut self, generation: isize) -> Option<u64> {
-        let pid = self.target?;
-        self.serial = self.serial.wrapping_add(1);
-        self.pending = Some((self.serial, pid, generation));
-        Some(self.serial)
+    pub fn begin(&mut self) -> Option<PasteIntent> {
+        self.cancel();
+        Some(PasteIntent {
+            pid: self.target?,
+            revision: self.revision,
+        })
     }
     pub fn cancel(&mut self) {
-        self.pending = None;
+        self.revision = self.revision.wrapping_add(1);
     }
-    pub fn ready(&mut self, serial: u64, front: i32, generation: isize) -> bool {
-        if self.pending.is_none_or(|(s, _, _)| s != serial) {
-            return false;
+    pub fn current(&self, intent: PasteIntent) -> bool {
+        self.revision == intent.revision && self.target == Some(intent.pid)
+    }
+    /// Only our own app or a transient lack of a frontmost app may intervene.
+    /// Never retry a delivered command, even if the destination ignores it.
+    pub fn poll(
+        &mut self,
+        pending: PendingPaste,
+        front: i32,
+        own: i32,
+        generation: isize,
+        keyboard_free: bool,
+        now: std::time::Instant,
+    ) -> PasteStep {
+        use std::time::Duration;
+        if !self.current(pending.intent) {
+            return PasteStep::Cancel;
         }
-        self.pending.take() == Some((serial, front, generation))
+        let elapsed = now.saturating_duration_since(pending.started);
+        let step = if pending.generation != generation
+            || (front != pending.intent.pid && front != own && front != 0)
+        {
+            PasteStep::Cancel
+        } else if elapsed >= Duration::from_millis(800) {
+            PasteStep::TimedOut
+        } else if front != pending.intent.pid
+            || !keyboard_free
+            || elapsed < Duration::from_millis(25)
+        {
+            // Allow AppKit to finish closing the field editor on the next run loop.
+            return PasteStep::Wait;
+        } else {
+            PasteStep::Deliver
+        };
+        self.cancel();
+        step
     }
 }
 

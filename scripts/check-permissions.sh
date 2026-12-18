@@ -2,18 +2,20 @@
 # Ask the exact bundle via LaunchServices. Directly invoking its Mach-O would
 # risk reporting the Terminal's privacy permissions instead of the app's.
 set -euo pipefail
-if [[ $# -gt 1 ]]; then echo 'Usage: scripts/check-permissions.sh [Pastes Rust.app]' >&2; exit 2; fi
+if [[ $# -gt 1 ]]; then echo 'Usage: scripts/check-permissions.sh [path-to-trial.app]' >&2; exit 2; fi
 if [[ $# == 1 ]]; then
     app="$1"
 else
-    app="$(dirname "$0")/../build/Release/Pastes Rust.app"
+    source "$(dirname "$0")/trial.sh"
+    app="$trial_app"
 fi
 app="$(cd "$app" && pwd -P)"
 plist="$app/Contents/Info.plist"
 bundle_id="$(/usr/bin/plutil -extract CFBundleIdentifier raw "$plist")"
 # A 1.3.0 build does not know the diagnostic flag and would launch normally.
+version="$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$plist")"
 case "$bundle_id" in
-    com.pastes.app.pastes.rust|com.pastes.app.pastes.rust.debug) ;;
+    com.pastes.app.pastes.rust|com.pastes.app.pastes.rust.debug|"com.pastes.app.pastes.rust.trial.$version") ;;
     *) echo 'Use the Rust 1.3.1 or newer trial or debug bundle.' >&2; exit 2 ;;
 esac
 /usr/bin/codesign --verify --deep --strict "$app"
@@ -33,6 +35,7 @@ if [[ ! -s "$work/result.json" ]]; then
 fi
 read_field() { /usr/bin/plutil -extract "$1" raw -o - "$work/result.json"; }
 test "$(read_field bundle)" = "$bundle_id"
+test "$(read_field version)" = "$version"
 test "$(cd "$(read_field path)" && pwd -P)" = "$app"
 for flag in automaticPaste screenCapture; do
     case "$(read_field "$flag")" in true|false) ;; *) exit 1 ;; esac

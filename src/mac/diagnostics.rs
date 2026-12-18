@@ -34,6 +34,17 @@ pub fn panels(dir: &Path) -> Result<()> {
     }
     h.render(&p, &snap, &Default::default(), "");
     h.win.snapshot(&dir.join("history.png"))?;
+    assert!(h.win.view.rect(&Cmd::AutoPaste).is_none());
+    h.needs_paste_access = true;
+    h.render(&p, &snap, &Default::default(), "");
+    let allow = h
+        .win
+        .view
+        .rect(&Cmd::AutoPaste)
+        .expect("paste permission action");
+    assert_eq!(h.win.view.hit(allow.center()), Some(Cmd::AutoPaste));
+    h.win.snapshot(&dir.join("history-permission.png"))?;
+    h.needs_paste_access = false;
     settings.refresh_permissions(&p);
     assert_eq!(settings.access, access::Status::default());
     settings.render(&p, None, "");
@@ -593,11 +604,114 @@ fn verify_sample(a: &mut App, sample: &'static str) {
         assert!(a.snap.shelf[0].pinned);
         assert_eq!(a.snap.history.len(), 2);
         println!("Finder service callback, duplicate import and pinned media passed");
-        dispatch(Event::Space);
-        a.command(Id::History, Cmd::Quit).unwrap()
+        check_history_paste(a, sample);
     } else {
         a.after(80, move |a| verify_sample(a, sample))
     }
+}
+// Resolve the actual generated shortcut through a private native menu. Its
+// only target reads the named test board, never NSPasteboard.general.
+struct Receiver {
+    input: R<NSTextView>,
+    board: R<NSPasteboard>,
+}
+define_class!(
+    #[unsafe(super=NSObject)]
+    #[thread_kind=MainThreadOnly]
+    #[ivars=Receiver]
+    struct PasteReceiver;
+    impl PasteReceiver {
+        #[unsafe(method(paste:))]
+        fn paste(&self, _item: &NSMenuItem) {
+            let target = self.ivars();
+            assert!(target.input.readSelectionFromPasteboard(&target.board));
+        }
+    }
+);
+pub(super) fn local_paste(input: R<NSTextView>, board: &R<NSPasteboard>) {
+    let this = PasteReceiver::alloc(mt()).set_ivars(Receiver {
+        input,
+        board: board.clone(),
+    });
+    let target: R<PasteReceiver> = unsafe { msg_send![super(this), init] };
+    let menu = NSMenu::new(mt());
+    menu.setAutoenablesItems(false);
+    let item = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mt()),
+            &ns("Paste"),
+            Some(sel!(paste:)),
+            &ns("v"),
+        )
+    };
+    unsafe { item.setTarget(Some(&target)) };
+    item.setEnabled(true);
+    menu.addItem(&item);
+    let [down, _up] = board::paste_events().unwrap();
+    let event = NSEvent::eventWithCGEvent(&down).unwrap();
+    assert!(menu.performKeyEquivalent(&event));
+}
+
+/// Exercise the view's real mouseDown/mouseUp callbacks, async database read,
+/// named board write and run-loop handoff. Only the final receiver is local.
+fn check_history_paste(a: &mut App, sample: &'static str) {
+    assert!(a.prefs.isolated);
+    let input = NSTextView::initWithFrame(NSTextView::alloc(mt()), nr(rect(0., 0., 360., 80.)));
+    input.setRichText(false);
+    input.setString(&ns("甲乙"));
+    input.setSelectedRange(NSRange::new(1, 0));
+    a.test_input = Some(input.clone());
+    let own = std::process::id() as i32;
+    a.focus.observe(own + 1, own);
+    a.history.pinned = false;
+    a.history.search.setStringValue(&ns("事件"));
+    a.history.check_query();
+    a.history.render(&a.prefs, &a.snap, &a.thumbs, "");
+    let key = a.history.first.clone().expect("matching history row");
+    let win = &a.history.win;
+    assert!(
+        win.panel
+            .styleMask()
+            .contains(NSWindowStyleMask::NonactivatingPanel)
+    );
+    assert!(win.panel.becomesKeyOnlyIfNeeded());
+    assert!(!win.view.needsPanelToBecomeKey());
+    assert!(a.history.search.needsPanelToBecomeKey());
+    let p = win.view.rect(&Cmd::Paste(key.clone())).unwrap().center();
+    win.view
+        .mouseDown(&mouse_event(win, NSEventType::LeftMouseDown, p));
+    win.view
+        .mouseUp(&mouse_event(win, NSEventType::LeftMouseUp, p));
+    a.after(180, move |a| {
+        assert_eq!(input.string().to_string(), format!("甲{sample}乙"));
+        assert_eq!(input.selectedRange(), NSRange::new(1 + sample.encode_utf16().count(), 0));
+        assert!(!a.history.win.visible());
+        a.history.pinned = true;
+        input.setString(&ns("左替换右"));
+        input.setSelectedRange(NSRange::new(1, 2));
+        dispatch(Event::Key(Id::History, Binding { code: 36, mods: 0 }));
+        a.after(180, move |a| {
+            assert_eq!(input.string().to_string(), format!("左{sample}右"));
+            input.setString(&ns("只复制"));
+            a.command(Id::History, Cmd::CopyHistory(key.clone())).unwrap();
+            a.after(160, move |a| {
+                assert_eq!(input.string().to_string(), "只复制");
+                let generation = a.board.raw.changeCount();
+                a.command(Id::History, Cmd::Paste(key)).unwrap();
+                // An outside click in the same process invalidates an in-flight read,
+                // even while the panel is pinned and the PID hasn't changed.
+                a.event(Event::Outside(false)).unwrap();
+                a.after(160, move |a| {
+                    assert_eq!(a.pending, 0);
+                    assert_eq!(a.board.raw.changeCount(), generation);
+                    assert_eq!(input.string().to_string(), "只复制");
+                    println!("History click at caret, Return replacing selection, copy-only and outside-click cancellation passed");
+                    dispatch(Event::Space);
+                    a.command(Id::History, Cmd::Quit).unwrap()
+                });
+            });
+        });
+    });
 }
 fn test_services(a: &App) -> Result<()> {
     let file = a.folder.join("Service.png");

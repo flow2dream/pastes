@@ -153,6 +153,7 @@ use app::App;
 mod system;
 use system::Prefs;
 mod panels;
+mod paste;
 mod shelf;
 use shelf::Shelf;
 mod floating;

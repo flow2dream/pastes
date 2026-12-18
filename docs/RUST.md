@@ -6,7 +6,7 @@
 
 对应原仓库 [v1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd7b7663db7f921d814bab05d9b1)。应用实现、界面绘制、事件分发、存储、自动测试和更新包校验工具均为 Rust。系统框架由 objc2 和少量 C ABI 绑定调用。保留项目图标、MIT 许可、已发布的 appcast 和旧版本发行说明。源码树不包含 Swift 源文件、SwiftPM 清单、Xcode 工程、WebView 或跨平台运行时。构建脚本使用 Bash 和苹果提供的打包工具。正式配置会下载校验过的 Sparkle 二进制框架。
 
-应用面向 macOS 26+。本地版本为 1.3.1，构建号 8，用来区别上游 1.2.1（6），无需依赖上游发布。历史文档中的版本与测试记录仅对应当时的版本。
+应用面向 macOS 26+。本地版本为 1.3.2，构建号 9，用来区别上游 1.2.1（6），无需依赖上游发布。历史文档中的版本与测试记录仅对应当时的版本。
 
 ## 代码导航
 
@@ -18,21 +18,28 @@
 | [src/geometry.rs](../src/geometry.rs) · [src/annotation.rs](../src/annotation.rs) | 处理多屏坐标、物理像素裁剪、图片架布局、指针缩放、标注命中和撤销。 |
 | [src/mac/runtime.rs](../src/mac/runtime.rs) · [src/mac/app.rs](../src/mac/app.rs) | AppKit 生命周期、菜单栏、服务、定时器与后台任务回调。防止模态面板或菜单跟踪期间重入可变状态。 |
 | [src/mac/ui.rs](../src/mac/ui.rs) · [src/mac/draw.rs](../src/mac/draw.rs) · [src/mac/panels.rs](../src/mac/panels.rs) | 原生 NSPanel 和 NSView、玻璃背景、文本输入、图标、绘制、历史和设置。历史筛选缓存行索引，滚动只绘制可见记录。 |
-| [src/mac/board.rs](../src/mac/board.rs) · [src/mac/source.rs](../src/mac/source.rs) · [src/mac/hotkeys.rs](../src/mac/hotkeys.rs) | 原生剪贴板、文件和 RTF、粘贴到目标进程、图像来源位置、HIToolbox 快捷键。 |
+| [src/mac/paste.rs](../src/mac/paste.rs) · [src/mac/board.rs](../src/mac/board.rs) · [src/mac/source.rs](../src/mac/source.rs) · [src/mac/hotkeys.rs](../src/mac/hotkeys.rs) | 原生剪贴板、文件和 RTF、粘贴到目标进程、图像来源位置、HIToolbox 快捷键。 |
 | [src/mac/shelf.rs](../src/mac/shelf.rs) · [src/mac/floating.rs](../src/mac/floating.rs) | 顶部图片架、拖入拖出、悬停预览、飞入动画、图片悬浮和缩放。 |
 | [src/mac/capture.rs](../src/mac/capture.rs) · [src/mac/editor.rs](../src/mac/editor.rs) · [src/mac/movie.rs](../src/mac/movie.rs) | 通过 ScreenCaptureKit 获取显示器帧，按原始像素渲染标注，使用 AVKit 播放和 AVFoundation 导出裁剪副本。 |
 | [src/mac/system.rs](../src/mac/system.rs) · [examples/validate-update.rs](../examples/validate-update.rs) | 偏好、旧截图目录恢复、登录项、系统面板、Sparkle 和离线更新签名验证。 |
+
+## 1.3.2 单击粘贴
+
+- 点菜单栏打开历史时，原应用保留键盘焦点。快捷键打开历史会聚焦搜索框，键入后按回车即可粘贴第一条。列表视图明确拒绝在单击时接管键盘。选择记录后，未固定的历史窗口关闭，固定且正在搜索的窗口释放键盘后继续显示。
+- 点击时记住目标应用。取出记录后，先验证请求仍然有效，再写入剪贴板。释放搜索框后，从下一个事件循环开始检查目标进程、修饰键、键盘焦点与剪贴板版本，等待上限为 800 毫秒。只向已确认的目标进程发送一组 ⌘V。应用切换、外部点击、换桌面、更新剪贴板或新的选择会取消过期请求。右键「复制」只写剪贴板。
+- 试用版名称和标识带有版本号，避免临时签名不同的应用在隐私设置里同名。1.3.2 沿用 1.3.1 的偏好域和 1.3.0 的数据目录。发现另一个试用版时，在打开历史前提示先退出旧版。截图与粘贴分别授权。
+- 实际投递的目标由 macOS 的前台应用和该应用的当前输入焦点决定。Pastes 不读取目标应用的输入内容。系统事件投递没有返回插入结果，目标程序若禁用粘贴，Pastes 不会重复发送。
 
 ## 1.3.1 权限修复
 
 1.3.0 的 Debug 和 Release 两个应用都叫 Pastes Dev，使用相同标识。临时签名按代码哈希区分构建，所以系统设置里同名的两项许可可能指向不同的二进制文件。1.3.1 将试用版和调试版的名称、标识、Finder 服务和偏好域分开。试用版保留过去的开发版历史，调试版单独存储。
 
-[权限模块](../src/mac/access.rs)分别使用 `CGPreflightPostEventAccess` 和 `CGPreflightScreenCaptureAccess`，设置只在打开时和可见时刷新。用户点「请求授权」才会在试用版中申请相应权限。辅助功能查询权限不代替发送事件权限。「在访达中显示」选中当前进程自身的应用包。
+[权限模块](../src/mac/access.rs)分别使用 `CGPreflightPostEventAccess` 和 `CGPreflightScreenCaptureAccess`，设置只在打开时和可见时刷新。试用版只有在用户点「请求授权」或「启用自动粘贴」等明确操作后才请求相应授权。辅助功能查询权限不代替发送事件权限。「在访达中显示」选中当前进程自身的应用包。
 
 [授权检查脚本](../scripts/check-permissions.sh)通过 LaunchServices 在指定应用包中执行只读检查，同时验证返回的绝对路径和应用标识。使用 `make permissions` 检查已构建的试用版，也可以执行以下命令。
 
 ```sh
-./scripts/check-permissions.sh 'build/Release/Pastes Rust.app'
+./scripts/check-permissions.sh 'build/Release/Pastes Rust 1.3.2.app'
 ./scripts/check-permissions.sh 'build/Debug/Pastes Rust Debug.app'
 ```
 
@@ -45,7 +52,7 @@
 | 环境变量 | 用途 |
 | --- | --- |
 | `PASTES_DEBUG_PASTE=1` | 默认固定历史面板，将复制和粘贴事件以 JSON 行写入标准输出。记录时间、事件类型、进程标识和剪贴板版本，不写正文、路径或图片。 |
-| `PASTES_DEBUG_PASTEBOARD` | 开启上项后指定以 `com.pastes.paste-debug.` 开头的独立剪贴板，后缀不能为空，仅接受 ASCII 字母、数字、点、短横线和下划线，总长最多 255 字节。名称无效会停止启动。省略时使用系统剪贴板。 |
+| `PASTES_DEBUG_PASTEBOARD` | 开启上项后指定以 `com.pastes.paste-debug.` 开头的独立剪贴板，后缀不能为空，仅接受 ASCII 字母、数字、点、短横线和下划线，总长最多 255 字节。名称无效会停止启动。使用独立剪贴板时仅复制，防止把系统剪贴板里的无关内容粘贴出去。省略时使用系统剪贴板。 |
 | `PASTES_DEBUG_DATA_DIRECTORY` | 开启粘贴调试后指定历史与图片架的根目录。省略时仍用开发版默认目录。偏好域、快捷键和授权行为不受这个路径影响。 |
 | `PASTES_ZOOM_TRACE=1` | 菜单栏右键菜单中显示「缩放实时日志」。打开时最多保留最近 1000 条手势的时间、窗口编号、缩放增量、倍率和处理结果。可滚动、清空或手动复制。关闭停止采样。 |
 
@@ -65,13 +72,14 @@
 | 验证 | 范围 |
 | --- | --- |
 | `make check` | rustfmt 与 Clippy，覆盖全部 Cargo 目标，警告视为错误。 |
-| `make test-core` | 共 44 项，含 22 项[交互规则](../tests/interaction.rs)、20 项[持久化和故障注入](../tests/persistence.rs)、2 项[离线校验](../examples/validate-update.rs)。 |
+| `make test-core` | 共 47 项，含 25 项[交互规则](../tests/interaction.rs)、20 项[持久化和故障注入](../tests/persistence.rs)、2 项[离线校验](../examples/validate-update.rs)。 |
 | `make test-native` | 真实 AppKit 事件循环、状态栏、隐藏窗口的合成鼠标及键盘事件、辅助功能按钮动作、捏合识别器与悬浮窗选择、Finder 服务回调、命名剪贴板、后台存储、临时库清理。 |
 | `--self-test` | 中英文、深浅色、1 万条合成历史、缩略图、Carbon 快捷键事件解析、异步复制取消、1× 和 2× 合成显示器图像跨线程传递与裁剪、标注、另存、悬浮图编辑、销毁、失败重试和挂回。原生视频测试使用 [64×64 的合成 H.264 视频](../tests/fixtures/fade.mov)，检验解码、缩略图、重复导入、播放器创建和一秒裁剪。 |
 | 双向兼容性 | 单独用原版的 ClipboardStore 和 CaptureLibrary 写入临时库，Rust 读取、修改并增加内容，再由原版读取。验证含 NUL 的中文、UUID、空富文本、图片字节、时间、固定状态和媒体关联。原版代码只在对照测试中使用。 |
 | 发布工具 | 使用上游官方 1.2.1 DMG 验证 appcast、Ed25519、应用签名与版本。改动一个字节的测试副本在挂载前被拒绝。新构建使用 ad hoc 签名。正式配置的自测只加载 Sparkle 并检查目标方法，不触发在线升级。 |
 | 1.3.1 试用版 | 使用 LaunchServices 分别验证两个应用的预检身份。模拟两项权限的四种组合，并验证在内存中构造的 ⌘V 按键对。未实际投递按键。 |
-| 交付包 | 1.3.1 解压试用版 ZIP 后检查签名、标识、版本、架构及原生自测。此前只读挂载的正式版 DMG 对应 1.3.0。 |
+| 1.3.2 单击粘贴 | 原生事件循环内用隐藏面板的鼠标按下和抬起触发历史查找，生成的 ⌘V 交由私有菜单解析，用独立剪贴板向 NSTextView 中间插入文字。验证回车替换选区、只复制及点击别处取消。另在有投递权限的本地测试环境用两个独立进程验证按下和松开送达及光标插入，接收者仅为测试子进程。该检查不代表新版应用已经获准向用户的应用粘贴。 |
+| 交付包 | 1.3.2 解压试用版 ZIP 后检查签名、标识、版本、架构及原生自测。此前只读挂载的正式版 DMG 对应 1.3.0。 |
 
 在测试进程回读自己写入的命名剪贴板文件网址时，本机 macOS 会输出 `sandbox_extension_consume failed: 1 (Operation not permitted)`。随后能读出完整文件，Finder 服务测试两次导入同一内容后只有一个固定条目。实际 Finder 进程到应用的系统服务路由需在用户会话中确认。
 
@@ -82,16 +90,16 @@ make check
 make test
 make package-dev
 make package
-./scripts/test-native.sh 'build/Release/Pastes Rust.app'
+./scripts/test-native.sh 'build/Release/Pastes Rust 1.3.2.app'
 ./scripts/test-native.sh build/Distribution/Pastes.app
-'build/Release/Pastes Rust.app/Contents/MacOS/pastes' --self-test "$(mktemp -d)"
+'build/Release/Pastes Rust 1.3.2.app/Contents/MacOS/pastes' --self-test "$(mktemp -d)"
 ```
 
 ## 仍需人工验收
 
 这些检查需要真实目标应用、用户授权、系统面板或物理设备。没有在交付过程中替用户更改授权或登录项。
 
-1. **自动粘贴**。在测试文档中验证无权限时只复制，授权后粘贴纯文本、带样式的 RTF 和图片。测试切换前台应用和快速更新剪贴板时不会粘贴旧内容。中文输入法选词时回车应先提交候选词。
+1. **自动粘贴**。在测试文档中输入「甲乙」，将光标放在中间。验证未授权时底部有启用入口，授权后单击记录仅插入一次。分别用菜单栏和快捷键打开，检查搜索后回车替换选区、固定面板连续单击、右键只复制、带样式的 RTF 和图片。测试切换前台应用和快速更新剪贴板时不会粘贴旧内容。中文输入法选词时回车应先提交候选词。
 2. **全局快捷键与窗口**。分别在普通、全屏和不同桌面测试三个快捷键、冲突提示、Esc 取消、历史面板固定和切换桌面收起。确认其他应用的按键不受影响。
 3. **截图**。授权后在真实双屏、不同缩放比例下测试框选、移动、八个调整点、标注、另存取消和输出像素。换屏或断开显示器时应安全关闭选区。
 4. **悬浮与文件**。实测触控板捏合、选中和取消、右键关闭、编辑挂回、Finder 复制及移动、拖到废纸篓、登录服务和截图目录授权。

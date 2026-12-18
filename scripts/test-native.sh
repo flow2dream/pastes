@@ -5,12 +5,14 @@ app="$1"
 bin="$app/Contents/MacOS/pastes"
 /usr/bin/codesign --verify --deep --strict "$app"
 plist="$app/Contents/Info.plist"
-case "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$plist")" in
-    com.pastes.app.pastes.rust|com.pastes.app.pastes.rust.debug)
-        if [[ "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$plist")" == com.pastes.app.pastes.rust.debug ]]; then
+source "$(dirname "$0")/trial.sh"
+id="$(/usr/bin/plutil -extract CFBundleIdentifier raw "$plist")"
+case "$id" in
+    "$trial_id"|com.pastes.app.pastes.rust.debug)
+        if [[ "$id" == com.pastes.app.pastes.rust.debug ]]; then
             display='Pastes Rust Debug'
         else
-            display='Pastes Rust'
+            display="$trial_name"
         fi
         test "$(/usr/bin/plutil -extract CFBundleDisplayName raw "$plist")" = "$display"
         test "$(/usr/bin/plutil -extract NSServices.0.NSPortName raw "$plist")" = "$display"
@@ -29,6 +31,7 @@ test -s "$app/Contents/Resources/AppIcon.icns"
 test -s "$app/Contents/Resources/DEPENDENCY_LICENSES.txt"
 test "$(/usr/bin/plutil -extract LSMinimumSystemVersion raw "$plist")" = 26.0
 version="$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$plist")"
+test "$version" = "$trial_version"
 test "$("$bin" --version)" = "Pastes $version (Rust)"
 /usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$bin"
 /usr/bin/otool -l "$bin" | /usr/bin/awk '$1 == "minos" && $2 == "26.0" { ok = 1 } END { exit !ok }'
@@ -41,6 +44,6 @@ export PASTES_DEBUG_DATA_DIRECTORY="$work/should-not-exist" PASTES_ZOOM_TRACE=1
 "$bin" --integration-test
 "$bin" --self-test "$work/previews"
 test ! -e "$PASTES_DEBUG_DATA_DIRECTORY"
-for preview in history dark settings settings-en search shortcuts shelf screenshot annotation-editor annotated floating; do
+for preview in history history-permission dark settings settings-en search shortcuts shelf screenshot annotation-editor annotated floating; do
     test -s "$work/previews/$preview.png"
 done

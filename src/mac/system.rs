@@ -13,6 +13,40 @@ pub const PRODUCTION: &str = "com.pastes.app.pastes";
 pub const DEV: &str = "com.pastes.app.pastes.dev";
 pub const RUST_TRIAL: &str = "com.pastes.app.pastes.rust";
 pub const RUST_DEBUG: &str = "com.pastes.app.pastes.rust.debug";
+const VERSIONED_TRIAL: &str = "com.pastes.app.pastes.rust.trial.";
+
+/// Trial releases have distinct privacy entries but one preference domain.
+/// Never open that domain from tests, debug builds or the production app.
+fn defaults(isolated: bool) -> R<NSUserDefaults> {
+    if !isolated
+        && NSBundle::mainBundle()
+            .bundleIdentifier()
+            .is_some_and(|id| id.to_string().starts_with(VERSIONED_TRIAL))
+    {
+        let shared =
+            NSUserDefaults::initWithSuiteName(NSUserDefaults::alloc(), Some(&ns(RUST_TRIAL)))
+                .unwrap_or_else(NSUserDefaults::standardUserDefaults);
+        shared.addSuiteNamed(&ns(DEV));
+        return shared;
+    }
+    NSUserDefaults::standardUserDefaults()
+}
+
+pub fn other_trial_running() -> bool {
+    let own = std::process::id() as i32;
+    NSWorkspace::sharedWorkspace()
+        .runningApplications()
+        .iter()
+        .any(|app| {
+            app.processIdentifier() != own
+                && !app.isTerminated()
+                && app.bundleIdentifier().is_some_and(|id| {
+                    let id = id.to_string();
+                    id == DEV || id == RUST_TRIAL || id.starts_with(VERSIONED_TRIAL)
+                })
+        })
+}
+
 #[derive(Clone)]
 pub struct Prefs {
     pub en: bool,
@@ -35,12 +69,7 @@ impl Prefs {
             .map(|s| s.to_string());
         let dev = isolated || id.as_deref() != Some(PRODUCTION);
         let debug = id.as_deref() == Some(RUST_DEBUG) || (id.is_none() && cfg!(debug_assertions));
-        let defaults = NSUserDefaults::standardUserDefaults();
-        if !isolated && id.as_deref() == Some(RUST_TRIAL) {
-            // The optimized trial keeps the 1.3.0 history and its retention rules.
-            // This is a read fallback. New settings belong to the new bundle only.
-            defaults.addSuiteNamed(&ns(DEV));
-        }
+        let defaults = defaults(isolated);
         let int = |key: &str, d: isize| {
             if isolated || defaults.objectForKey(&ns(key)).is_none() {
                 d
@@ -77,7 +106,7 @@ impl Prefs {
         if self.isolated {
             return;
         }
-        let d = NSUserDefaults::standardUserDefaults();
+        let d = defaults(self.isolated);
         unsafe {
             d.setObject_forKey(
                 Some(&*ns(if self.en { "en" } else { "zh_CN" })),
@@ -117,7 +146,7 @@ impl Prefs {
         if self.debug {
             "Pastes Rust Debug"
         } else if self.dev {
-            "Pastes Rust"
+            concat!("Pastes Rust ", env!("CARGO_PKG_VERSION"))
         } else {
             "Pastes"
         }

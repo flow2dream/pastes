@@ -120,6 +120,12 @@ define_class!(
         fn accepts(&self) -> bool {
             true
         }
+        #[unsafe(method(needsPanelToBecomeKey))]
+        fn needs_key(&self) -> bool {
+            // Preserve NSView's default behavior in the other panels.
+            self.ivars().id != Some(Id::History)
+                && unsafe { msg_send![super(self), needsPanelToBecomeKey] }
+        }
         #[unsafe(method(acceptsFirstMouse:))]
         fn first(&self, _e: Option<&NSEvent>) -> bool {
             true
@@ -393,7 +399,9 @@ impl Window {
         panel.setHidesOnDeactivate(false);
         panel.setCanHide(false);
         panel.setFloatingPanel(true);
-        panel.setBecomesKeyOnlyIfNeeded(!matches!(id, Id::History | Id::Settings | Id::Editor(_)));
+        // Clicking a history row must not take the keyboard from the destination.
+        // The native search field requests it when the user edits the query.
+        panel.setBecomesKeyOnlyIfNeeded(!matches!(id, Id::Settings | Id::Editor(_)));
         panel.setAcceptsMouseMovedEvents(true);
         panel.setIgnoresMouseEvents(passive);
         panel.setLevel(match id {
