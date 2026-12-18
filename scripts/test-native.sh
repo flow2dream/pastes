@@ -6,7 +6,15 @@ bin="$app/Contents/MacOS/pastes"
 /usr/bin/codesign --verify --deep --strict "$app"
 plist="$app/Contents/Info.plist"
 case "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$plist")" in
-    com.pastes.app.pastes.dev)
+    com.pastes.app.pastes.rust|com.pastes.app.pastes.rust.debug)
+        if [[ "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$plist")" == com.pastes.app.pastes.rust.debug ]]; then
+            display='Pastes Rust Debug'
+        else
+            display='Pastes Rust'
+        fi
+        test "$(/usr/bin/plutil -extract CFBundleDisplayName raw "$plist")" = "$display"
+        test "$(/usr/bin/plutil -extract NSServices.0.NSPortName raw "$plist")" = "$display"
+        test "$(/usr/bin/basename "$app")" = "$display.app"
         test ! -e "$app/Contents/Frameworks/Sparkle.framework"
         test "$(/usr/bin/plutil -extract SUEnableAutomaticChecks raw "$plist")" = false ;;
     com.pastes.app.pastes)

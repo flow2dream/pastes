@@ -1,10 +1,17 @@
-.PHONY: build run release distribution package package-dev test test-core test-native check
+.PHONY: build run run-debug release distribution package package-dev test test-core test-native check permissions
 
 build:
 	./scripts/build.sh
 
 run:
-	./scripts/run.sh
+	./scripts/run.sh release
+
+run-debug:
+	./scripts/run.sh debug
+
+# Never rebuild or replace the exact binary whose permission status we are checking.
+permissions:
+	@./scripts/check-permissions.sh
 
 release:
 	./scripts/build.sh release
@@ -24,7 +31,7 @@ test-core:
 	cargo test --locked --all-targets
 
 test-native: build
-	./scripts/test-native.sh "build/Debug/Pastes Dev.app"
+	./scripts/test-native.sh "build/Debug/Pastes Rust Debug.app"
 
 check:
 	cargo fmt --all -- --check

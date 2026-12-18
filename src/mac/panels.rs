@@ -1,7 +1,6 @@
 //! History and settings, rendered in AppKit visual-effect panels. A real text
 //! field handles selection, marked text, VoiceOver and input method composition.
 use super::*;
-use objc2_core_graphics::CGPreflightPostEventAccess;
 use pastes::storage::Snapshot;
 use std::collections::HashMap;
 use std::{
@@ -520,6 +519,7 @@ pub struct Settings {
     pub scroll: f64,
     pub maximum: f64,
     pub recording: Option<usize>,
+    pub access: access::Status,
 }
 impl Settings {
     pub fn new() -> Self {
@@ -530,7 +530,11 @@ impl Settings {
             scroll: 0.,
             maximum: 0.,
             recording: None,
+            access: access::Status::default(),
         }
+    }
+    pub fn refresh_permissions(&mut self, p: &Prefs) {
+        self.access = access::Status::read(p.isolated);
     }
     pub fn render(&mut self, p: &Prefs, updater: Option<&system::Updater>, notice: &str) {
         let mut s = Scene::default();
@@ -545,7 +549,7 @@ impl Settings {
             frame,
             "slider.horizontal.3",
             p.l("设置", "Settings"),
-            if p.dev { "Pastes Dev" } else { "Pastes" },
+            p.display_name(),
         );
         s.tile(rect(w - 169., h - 54., 100., 28.), 14., t.card, t.line, 0.8);
         s.center(
@@ -565,7 +569,7 @@ impl Settings {
             p.l("关闭", "Close"),
         );
         let list = rect(8., 12., w - 16., h - 91.);
-        let content = [222., 170., 438., 268., 164.].iter().sum::<f64>() + 4. * 14. + 16.;
+        let content = [222., 276., 438., 268., 164.].iter().sum::<f64>() + 4. * 14. + 16.;
         self.maximum = (content - list.h).max(0.);
         self.scroll = self.scroll.clamp(0., self.maximum);
         s.clip(list, 0.);
@@ -683,7 +687,7 @@ impl Settings {
         group(
             &mut s,
             top,
-            170.,
+            276.,
             "viewfinder",
             p.l("截图与自动粘贴", "Screenshots & paste"),
             Color(0xc143ef, 1.),
@@ -704,16 +708,44 @@ impl Settings {
             &mut s,
             top - 107.,
             p.l("自动粘贴权限", "Automatic paste"),
-            p.l("未启用时可用 ⌘V 手动粘贴", "You can always paste with ⌘V"),
+            p.l(
+                "辅助功能 · 允许向目标应用发送 ⌘V",
+                "Accessibility · Send ⌘V to the target app",
+            ),
             Cmd::AutoPaste,
-            if !p.isolated && CGPreflightPostEventAccess() {
+            if self.access.paste {
                 p.l("已允许", "Allowed")
             } else {
                 p.l("请求授权", "Allow…")
             },
             None,
         );
-        top -= 184.;
+        row(
+            &mut s,
+            top - 160.,
+            p.l("截图权限", "Screen capture"),
+            p.l(
+                "录屏与系统录音 · 更改后请重新打开应用",
+                "Screen recording · Reopen after changes",
+            ),
+            Cmd::CapturePermission,
+            if self.access.capture {
+                p.l("已允许", "Allowed")
+            } else {
+                p.l("请求授权", "Allow…")
+            },
+            None,
+        );
+        row(
+            &mut s,
+            top - 213.,
+            p.l("当前运行的应用", "Running application"),
+            &format!("{}.app", p.display_name()),
+            Cmd::RevealApp,
+            p.l("在访达中显示", "Show in Finder"),
+            None,
+        );
+        top -= 290.;
         group(
             &mut s,
             top,

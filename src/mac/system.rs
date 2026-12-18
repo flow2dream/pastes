@@ -11,6 +11,8 @@ pub const HIDE: &str = "captureHideImagesInHistory";
 pub const ADAPT: &str = "captureAdaptiveRetention";
 pub const PRODUCTION: &str = "com.pastes.app.pastes";
 pub const DEV: &str = "com.pastes.app.pastes.dev";
+pub const RUST_TRIAL: &str = "com.pastes.app.pastes.rust";
+pub const RUST_DEBUG: &str = "com.pastes.app.pastes.rust.debug";
 #[derive(Clone)]
 pub struct Prefs {
     pub en: bool,
@@ -23,15 +25,22 @@ pub struct Prefs {
     pub adaptive: bool,
     pub bindings: [Binding; 3],
     pub dev: bool,
+    pub debug: bool,
     pub isolated: bool,
 }
 impl Prefs {
     pub fn load(isolated: bool) -> Self {
-        let dev = isolated
-            || NSBundle::mainBundle()
-                .bundleIdentifier()
-                .is_none_or(|s| s.to_string() != PRODUCTION);
+        let id = NSBundle::mainBundle()
+            .bundleIdentifier()
+            .map(|s| s.to_string());
+        let dev = isolated || id.as_deref() != Some(PRODUCTION);
+        let debug = id.as_deref() == Some(RUST_DEBUG) || (id.is_none() && cfg!(debug_assertions));
         let defaults = NSUserDefaults::standardUserDefaults();
+        if !isolated && id.as_deref() == Some(RUST_TRIAL) {
+            // The optimized trial keeps the 1.3.0 history and its retention rules.
+            // This is a read fallback. New settings belong to the new bundle only.
+            defaults.addSuiteNamed(&ns(DEV));
+        }
         let int = |key: &str, d: isize| {
             if isolated || defaults.objectForKey(&ns(key)).is_none() {
                 d
@@ -52,6 +61,7 @@ impl Prefs {
         Self {
             en,
             dev,
+            debug,
             isolated,
             bindings,
             history: int("maxClipboardItems", 20).max(0) as i64,
@@ -103,11 +113,26 @@ impl Prefs {
     pub fn l<'a>(&self, zh: &'a str, en: &'a str) -> &'a str {
         if self.en { en } else { zh }
     }
+    pub fn display_name(&self) -> &'static str {
+        if self.debug {
+            "Pastes Rust Debug"
+        } else if self.dev {
+            "Pastes Rust"
+        } else {
+            "Pastes"
+        }
+    }
     pub fn folder(&self) -> Result<PathBuf> {
         let home = std::env::var_os("HOME").ok_or("Missing home directory")?;
         Ok(PathBuf::from(home)
             .join("Library/Application Support")
-            .join(if self.dev { DEV } else { PRODUCTION }))
+            .join(if self.debug {
+                RUST_DEBUG
+            } else if self.dev {
+                DEV
+            } else {
+                PRODUCTION
+            }))
     }
 }
 pub fn open_url(s: &str) {

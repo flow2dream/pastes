@@ -4,23 +4,30 @@
 
 Pastes keeps searchable clipboard history in the menu bar. Hang copied images and imported videos at the top of a display, annotate a screenshot or pull down a reference image that floats above your work.
 
-The Rust rewrite is based on [Pastes 1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd7b7663db7f921d814bab05d9b1). It uses Rust 2024, native AppKit panels, ScreenCaptureKit, AVFoundation, AVKit and system SQLite. **1.3.0 (build 7) is an unpublished local build.** The existing appcast and prior release notes describe the previously shipped app.
+The Rust rewrite is based on [Pastes 1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd7b7663db7f921d814bab05d9b1). It uses Rust 2024, native AppKit panels, ScreenCaptureKit, AVFoundation, AVKit and system SQLite. **1.3.1 (build 8) is an unpublished local build.** The existing appcast and prior release notes describe the previously shipped app.
 
-![Pastes Dev on a dark appearance](docs/images/pastes-dark.png)
+![Pastes Rust on a dark appearance](docs/images/pastes-dark.png)
 
 ## Try the app
 
-Use macOS 26.0 or newer. The packaged applications target Apple Silicon. Unzip **Pastes Dev.app** and open it, or build from source below. Look for a hammer in the menu bar. Click to open history. Right-click to capture, import, show the shelf, open settings or quit.
+Use macOS 26.0 or newer. The packaged applications target Apple Silicon. Quit the old Pastes Dev, unzip **Pastes Rust.app** and open it, or build from source below. Look for a hammer in the menu bar. Click to open history. Right-click to capture, import, show the shelf, open settings or quit.
 
-| Action | Pastes Dev | Pastes |
+| Action | Pastes Rust | Pastes |
 | --- | --- | --- |
 | History | ⌘⌥⇧V | ⌘⇧V |
 | Shelf | ⌃⌥⇧T | ⌃⌥T |
 | Screenshot | ⌃⌥⇧S | ⌃⌥S |
-| Bundle ID | `com.pastes.app.pastes.dev` | `com.pastes.app.pastes` |
+| Bundle ID | `com.pastes.app.pastes.rust` | `com.pastes.app.pastes` |
+| Data directory | `com.pastes.app.pastes.dev` | `com.pastes.app.pastes` |
 | Software updates | Disabled | Sparkle 2.10.1 |
 
-Both apps use the system clipboard. Their histories, media, preferences and permissions are separate. Each reuses the corresponding earlier edition’s data. Quit any existing app with the same identifier and back up its directory before trying a new build. Local packages use ad hoc signatures by default and have no Developer ID notarization.
+Both apps use the system clipboard. Their histories, media, preferences and permissions are separate. The trial keeps the earlier Pastes Dev history and reads its settings as fallbacks. Quit Pastes Dev and back up its directory before trying the new build. Local packages use ad hoc signatures by default and have no Developer ID notarization.
+
+### Authorize one application for both actions
+
+Open Settings from the hammer menu. Under Screenshots & paste, choose Show in Finder to locate the exact app. Grant **Pastes Rust** both Accessibility and Screen Recording access through the two Allow buttons. Quit and reopen that same app. Check that both rows say Allowed. Privacy settings for Pastes Dev, Pastes Rust Debug and Pastes are independent. Rebuilding an ad hoc signed app may invalidate its grants.
+
+The 1.3.1 debug app is named **Pastes Rust Debug**. Its bundle identifier, preferences and data directory use `com.pastes.app.pastes.rust.debug`.
 
 ## How to use Pastes
 
@@ -67,7 +74,7 @@ Automatic paste requires permission to post events. When Accessibility access is
 
 ## Data and privacy
 
-The application stores `clipboard.sqlite` and `CaptureLibrary/` under `~/Library/Application Support/<bundle ID>/`. Back up the **whole directory while the app is stopped**, including any SQLite sidecar files. Preferences and macOS permissions are stored separately. The production app reuses the existing production directory directly. Limits can take effect at startup. The older SwiftData format from releases before 1.1 has no automatic importer.
+The application stores `clipboard.sqlite` and `CaptureLibrary/` under `~/Library/Application Support/<data directory>/`. Back up the **whole directory while the app is stopped**, including any SQLite sidecar files. Preferences and macOS permissions are stored separately. The production app reuses the existing production directory directly. Limits can take effect at startup. The older SwiftData format from releases before 1.1 has no automatic importer.
 
 If the media manifest cannot be read, Pastes keeps the damaged files and offers history without shelf writes. A database open failure is reported instead of resetting the store. To restore a backup, quit the app, preserve the affected files separately and restore a consistent directory snapshot.
 
@@ -85,12 +92,14 @@ make run
 
 | Command | Output or scope |
 | --- | --- |
-| `make build` | `build/Debug/Pastes Dev.app` |
-| `make run` | Build and open the local development app |
-| `make release` | Optimized `build/Release/Pastes Dev.app` |
+| `make build` | `build/Debug/Pastes Rust Debug.app` |
+| `make run` | Build and open the optimized Pastes Rust trial |
+| `make run-debug` | Run Pastes Rust Debug with its own identity |
+| `make permissions` | Check the existing trial through LaunchServices without rebuilding, prompting, pasting or capturing |
+| `make release` | Optimized `build/Release/Pastes Rust.app` |
 | `make distribution` | `build/Distribution/Pastes.app` with verified Sparkle framework |
 | `make package-dev` | Signed development ZIP, re-extracted for verification, plus SHA-256 file |
-| `make package` | arm64 DMG and `SHA256SUMS` under `build/releases/v1.3.0/` |
+| `make package` | arm64 DMG and `SHA256SUMS` under `build/releases/v1.3.1/` |
 | `make check` | Formatting and Clippy with warnings as errors |
 | `make test-core` | Rust tests and offline validator tests |
 | `make test-native` | Development bundle, signatures, native event loop and isolated fixtures |

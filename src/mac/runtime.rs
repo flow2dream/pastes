@@ -211,7 +211,7 @@ impl Hooks {
                 button.setAction(Some(sel!(status:)));
             }
             button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
-            button.setToolTip(Some(&ns(if prefs.dev { "Pastes Dev" } else { "Pastes" })));
+            button.setToolTip(Some(&ns(prefs.display_name())));
         }
         let center = NSWorkspace::sharedWorkspace().notificationCenter();
         unsafe {

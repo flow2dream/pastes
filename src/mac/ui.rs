@@ -308,6 +308,15 @@ impl Canvas {
     pub fn hit(&self, p: Point) -> Option<Cmd> {
         self.ivars().scene.borrow().at(p)
     }
+    pub fn label_for(&self, cmd: &Cmd) -> Option<String> {
+        self.ivars()
+            .scene
+            .borrow()
+            .hits
+            .iter()
+            .find(|(_, c, _)| c == cmd)
+            .map(|(_, _, s)| s.clone())
+    }
     pub fn rect(&self, cmd: &Cmd) -> Option<Rect> {
         self.ivars()
             .scene

@@ -474,9 +474,12 @@ impl App {
                         let p = &a.prefs;
                         if system::confirm(
                             p, p.l("需要屏幕录制权限", "Screen recording access required"),
-                            &e.to_string(), p.l("打开系统设置", "Open System Settings"),
+                            &format!("{}.app\n{}", p.display_name(), p.l(
+                                "请在「录屏与系统录音」中允许上面的应用，然后退出并重新打开这份应用。可在应用设置中点「在访达中显示」定位它。",
+                                "Allow this app in Screen Recording. Quit and reopen the same app. Use Show in Finder in Settings to locate it.",
+                            )), p.l("打开系统设置", "Open System Settings"),
                         ) {
-                            system::open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+                            system::open_url(access::SCREEN_SETTINGS);
                         }
                     }
                 }

@@ -351,24 +351,47 @@ impl Drop for Board {
         }
     }
 }
+fn paste_events() -> Option<[objc2_core_foundation::CFRetained<CGEvent>; 2]> {
+    use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
+    let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)?;
+    let events = [
+        CGEvent::new_keyboard_event(Some(&source), 9, true)?,
+        CGEvent::new_keyboard_event(Some(&source), 9, false)?,
+    ];
+    for e in &events {
+        CGEvent::set_flags(Some(e), CGEventFlags::MaskCommand);
+    }
+    Some(events)
+}
 /// Bind the paste to the process the user selected. Never inject into a different foreground app.
 pub fn paste(pid: i32) -> bool {
-    if !CGPreflightPostEventAccess() {
+    if !CGPreflightPostEventAccess() || pid <= 0 || pid == std::process::id() as i32 {
         return false;
     }
-    let (Some(down), Some(up)) = (
-        CGEvent::new_keyboard_event(None, 9, true),
-        CGEvent::new_keyboard_event(None, 9, false),
-    ) else {
+    let Some(events) = paste_events() else {
         return false;
     };
-    for e in [&*down, &*up] {
-        CGEvent::set_flags(Some(e), CGEventFlags::MaskCommand);
+    if ui::front() != pid {
+        return false;
+    }
+    for e in &events {
         CGEvent::post_to_pid(pid, Some(e));
     }
     true
 }
 pub fn check() -> Result<()> {
+    // Validate the pair locally. Calling post_to_pid is deliberately excluded.
+    use objc2_core_graphics::{CGEventField, CGEventType};
+    let [down, up] = paste_events().ok_or("Could not prepare paste events")?;
+    for (event, kind) in [(down, CGEventType::KeyDown), (up, CGEventType::KeyUp)] {
+        assert_eq!(CGEvent::r#type(Some(&event)), kind);
+        assert_eq!(
+            CGEvent::integer_value_field(Some(&event), CGEventField::KeyboardEventKeycode),
+            9
+        );
+        assert_eq!(CGEvent::flags(Some(&event)), CGEventFlags::MaskCommand);
+    }
+    println!("Local Cmd+V event construction passed without posting any events");
     let mut b = Board::new(true);
     let t = ns(STRING);
     let sample = "Pastes 整合 🦀";

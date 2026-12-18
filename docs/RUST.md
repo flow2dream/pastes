@@ -6,7 +6,7 @@
 
 对应原仓库 [v1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd7b7663db7f921d814bab05d9b1)。应用实现、界面绘制、事件分发、存储、自动测试和更新包校验工具均为 Rust。系统框架由 objc2 和少量 C ABI 绑定调用。保留项目图标、MIT 许可、已发布的 appcast 和旧版本发行说明。源码树不包含 Swift 源文件、SwiftPM 清单、Xcode 工程、WebView 或跨平台运行时。构建脚本使用 Bash 和苹果提供的打包工具。正式配置会下载校验过的 Sparkle 二进制框架。
 
-应用面向 macOS 26+。本地版本为 1.3.0，构建号 7，用来区别上游 1.2.1（6），无需依赖上游发布。历史文档中的版本与测试记录仅对应当时的版本。
+应用面向 macOS 26+。本地版本为 1.3.1，构建号 8，用来区别上游 1.2.1（6），无需依赖上游发布。历史文档中的版本与测试记录仅对应当时的版本。
 
 ## 代码导航
 
@@ -22,6 +22,21 @@
 | [src/mac/shelf.rs](../src/mac/shelf.rs) · [src/mac/floating.rs](../src/mac/floating.rs) | 顶部图片架、拖入拖出、悬停预览、飞入动画、图片悬浮和缩放。 |
 | [src/mac/capture.rs](../src/mac/capture.rs) · [src/mac/editor.rs](../src/mac/editor.rs) · [src/mac/movie.rs](../src/mac/movie.rs) | 通过 ScreenCaptureKit 获取显示器帧，按原始像素渲染标注，使用 AVKit 播放和 AVFoundation 导出裁剪副本。 |
 | [src/mac/system.rs](../src/mac/system.rs) · [examples/validate-update.rs](../examples/validate-update.rs) | 偏好、旧截图目录恢复、登录项、系统面板、Sparkle 和离线更新签名验证。 |
+
+## 1.3.1 权限修复
+
+1.3.0 的 Debug 和 Release 两个应用都叫 Pastes Dev，使用相同标识。临时签名按代码哈希区分构建，所以系统设置里同名的两项许可可能指向不同的二进制文件。1.3.1 将试用版和调试版的名称、标识、Finder 服务和偏好域分开。试用版保留过去的开发版历史，调试版单独存储。
+
+[权限模块](../src/mac/access.rs)分别使用 `CGPreflightPostEventAccess` 和 `CGPreflightScreenCaptureAccess`，设置只在打开时和可见时刷新。用户点「请求授权」才会在试用版中申请相应权限。辅助功能查询权限不代替发送事件权限。「在访达中显示」选中当前进程自身的应用包。
+
+[授权检查脚本](../scripts/check-permissions.sh)通过 LaunchServices 在指定应用包中执行只读检查，同时验证返回的绝对路径和应用标识。使用 `make permissions` 检查已构建的试用版，也可以执行以下命令。
+
+```sh
+./scripts/check-permissions.sh 'build/Release/Pastes Rust.app'
+./scripts/check-permissions.sh 'build/Debug/Pastes Rust Debug.app'
+```
+
+输出中的 `automaticPaste` 和 `screenCapture` 是系统对这个构建返回的权限状态。命令不注册快捷键、不读取历史或通用剪贴板、不申请授权、不发送按键，也不生成屏幕图像。首次授权请通过应用设置完成。脚本拒绝启动没有该参数的旧构建。
 
 ## 开发诊断
 
@@ -55,7 +70,8 @@
 | `--self-test` | 中英文、深浅色、1 万条合成历史、缩略图、Carbon 快捷键事件解析、异步复制取消、1× 和 2× 合成显示器图像跨线程传递与裁剪、标注、另存、悬浮图编辑、销毁、失败重试和挂回。原生视频测试使用 [64×64 的合成 H.264 视频](../tests/fixtures/fade.mov)，检验解码、缩略图、重复导入、播放器创建和一秒裁剪。 |
 | 双向兼容性 | 单独用原版的 ClipboardStore 和 CaptureLibrary 写入临时库，Rust 读取、修改并增加内容，再由原版读取。验证含 NUL 的中文、UUID、空富文本、图片字节、时间、固定状态和媒体关联。原版代码只在对照测试中使用。 |
 | 发布工具 | 使用上游官方 1.2.1 DMG 验证 appcast、Ed25519、应用签名与版本。改动一个字节的测试副本在挂载前被拒绝。新构建使用 ad hoc 签名。正式配置的自测只加载 Sparkle 并检查目标方法，不触发在线升级。 |
-| 交付包 | 解压开发版并只读挂载正式版，分别检查签名、标识、版本、架构、动态链接和原生自测。 |
+| 1.3.1 试用版 | 使用 LaunchServices 分别验证两个应用的预检身份。模拟两项权限的四种组合，并验证在内存中构造的 ⌘V 按键对。未实际投递按键。 |
+| 交付包 | 1.3.1 解压试用版 ZIP 后检查签名、标识、版本、架构及原生自测。此前只读挂载的正式版 DMG 对应 1.3.0。 |
 
 在测试进程回读自己写入的命名剪贴板文件网址时，本机 macOS 会输出 `sandbox_extension_consume failed: 1 (Operation not permitted)`。随后能读出完整文件，Finder 服务测试两次导入同一内容后只有一个固定条目。实际 Finder 进程到应用的系统服务路由需在用户会话中确认。
 
@@ -66,9 +82,9 @@ make check
 make test
 make package-dev
 make package
-./scripts/test-native.sh 'build/Release/Pastes Dev.app'
+./scripts/test-native.sh 'build/Release/Pastes Rust.app'
 ./scripts/test-native.sh build/Distribution/Pastes.app
-'build/Release/Pastes Dev.app/Contents/MacOS/pastes' --self-test "$(mktemp -d)"
+'build/Release/Pastes Rust.app/Contents/MacOS/pastes' --self-test "$(mktemp -d)"
 ```
 
 ## 仍需人工验收

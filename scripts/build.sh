@@ -15,8 +15,15 @@ case "$configuration" in
 esac
 case "$variant" in
     development)
-        app_name="Pastes Dev"
-        bundle_identifier="com.pastes.app.pastes.dev"
+        # TCC identifies an ad hoc build by its binary hash. Debug and Release
+        # must never compete for the same privacy row or relaunch target.
+        if [[ "$configuration" == debug ]]; then
+            app_name="Pastes Rust Debug"
+            bundle_identifier="com.pastes.app.pastes.rust.debug"
+        else
+            app_name="Pastes Rust"
+            bundle_identifier="com.pastes.app.pastes.rust"
+        fi
         development_build=true
         automatic_checks=false
         output_dir="$project_dir/build/$configuration_dir"

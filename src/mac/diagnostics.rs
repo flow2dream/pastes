@@ -34,8 +34,38 @@ pub fn panels(dir: &Path) -> Result<()> {
     }
     h.render(&p, &snap, &Default::default(), "");
     h.win.snapshot(&dir.join("history.png"))?;
+    settings.refresh_permissions(&p);
+    assert_eq!(settings.access, access::Status::default());
     settings.render(&p, None, "");
     settings.win.snapshot(&dir.join("settings.png"))?;
+    // These synthetic states model a mismatched privacy grant without touching TCC.
+    settings.scroll = 222. + 14.;
+    for (paste, capture) in [(true, false), (false, true), (true, true), (false, false)] {
+        settings.access = access::Status { paste, capture };
+        settings.render(&p, None, "");
+        for (cmd, enabled) in [(Cmd::AutoPaste, paste), (Cmd::CapturePermission, capture)] {
+            let control = settings
+                .win
+                .view
+                .rect(&cmd)
+                .ok_or("Permission button missing")?;
+            let label = settings
+                .win
+                .view
+                .label_for(&cmd)
+                .ok_or("Permission label missing")?;
+            assert_eq!(settings.win.view.hit(control.center()), Some(cmd));
+            assert!(label.contains(if enabled { "已允许" } else { "请求授权" }));
+        }
+        let reveal = settings
+            .win
+            .view
+            .rect(&Cmd::RevealApp)
+            .ok_or("Reveal button missing")?;
+        assert_eq!(settings.win.view.hit(reveal.center()), Some(Cmd::RevealApp));
+    }
+    settings.scroll = 0.;
+    println!("Independent screen and paste permission states and Finder action layout passed");
     app.setAppearance(dark.as_deref());
     assert!(Theme::current().dark);
     h.render(&p, &snap, &Default::default(), "");
@@ -149,6 +179,10 @@ fn make_image(w: f64, h: f64, color: Color, caption: &str) -> Result<Vec<u8>> {
 pub fn app(dir: &Path) -> Result<()> {
     let root = Temp(std::env::temp_dir().join(format!("Pastes-Checks-{}", pastes::id())));
     let mut a = App::start(runtime::Hub::create(), true, Some(root.0.join("data")))?;
+    for cmd in [Cmd::AutoPaste, Cmd::CapturePermission, Cmd::RevealApp] {
+        a.command(Id::Settings, cmd)?;
+        assert_eq!(a.settings.access, access::Status::default());
+    }
     let pb = &a.board.raw;
     pb.clearContents();
     pb.setString_forType(&ns("第一条记录"), &ns("public.utf8-plain-text"));

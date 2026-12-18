@@ -68,6 +68,18 @@ impl Drop for App {
 impl App {
     pub fn start(hub: R<Hub>, isolated: bool, root: Option<PathBuf>) -> Result<Self> {
         let p = Prefs::load(isolated);
+        if !isolated
+            && p.dev
+            && !p.debug
+            && NSRunningApplication::runningApplicationsWithBundleIdentifier(&ns(system::DEV))
+                .iter()
+                .any(|app| !app.isTerminated())
+        {
+            return Err(p.l(
+                "Pastes Dev 仍在使用开发版历史。请先保存编辑并从菜单栏退出 Pastes Dev，再打开 Pastes Rust。",
+                "Pastes Dev is using the same history. Save your edits, quit it from the menu bar, then open Pastes Rust.",
+            ).into());
+        }
         let trace = trace::Trace::load(&p)?;
         let board = board::Board::open(isolated, trace.board.as_deref());
         let folder = match root.or_else(|| trace.root.clone()) {
@@ -78,7 +90,7 @@ impl App {
             folder.clone(),
             p.limit(ui::active_screen().visibleFrame().size.width),
         )?;
-        if !isolated && trace.root.is_none() {
+        if !isolated && !p.dev && trace.root.is_none() {
             system::recover_legacy(&folder)
         }
         let (tx, rx) = mpsc::channel();
@@ -402,6 +414,9 @@ impl App {
         if self.last_refresh.elapsed() > Duration::from_secs(1) {
             self.last_refresh = now;
             let dark = Theme::current().dark;
+            if self.settings.win.visible() {
+                self.settings.refresh_permissions(&self.prefs);
+            }
             if dark != self.dark {
                 self.dark = dark;
                 self.refresh();
@@ -554,10 +569,15 @@ impl App {
                             a.note(a.prefs.l("已复制", "Copied"));
                             return;
                         }
-                        if !CGPreflightPostEventAccess()
-                            || target.is_none()
-                            || a.focus.target != target
-                        {
+                        if !CGPreflightPostEventAccess() {
+                            a.trace.event("paste_permission_denied", target, Some(g));
+                            a.note(a.prefs.l(
+                                "已复制。请在设置中允许自动粘贴",
+                                "Copied. Allow automatic paste in Settings.",
+                            ));
+                            return;
+                        }
+                        if target.is_none() || a.focus.target != target {
                             a.note(
                                 a.prefs
                                     .l("已复制，请用 ⌘V 粘贴", "Copied. Press ⌘V to paste"),
@@ -580,8 +600,17 @@ impl App {
                         if !a.history.pinned {
                             a.history.win.hide();
                         }
+                        if current != pid {
+                            // Explicitly cooperate with the target when the menu bar panel
+                            // has taken focus. The actual frontmost PID is checked again below.
+                            NSApplication::sharedApplication(mt())
+                                .yieldActivationToApplication(&app);
+                        }
                         if current != pid
-                            && !app.activateWithOptions(NSApplicationActivationOptions::empty())
+                            && !app.activateFromApplication_options(
+                                &NSRunningApplication::currentApplication(),
+                                NSApplicationActivationOptions::empty(),
+                            )
                         {
                             a.note(
                                 a.prefs
@@ -868,6 +897,7 @@ impl App {
                 self.notice.clear();
                 ui::activate();
                 self.settings.win.show(true);
+                self.settings.refresh_permissions(&p);
                 self.refresh()
             }
             Cmd::Close => match id {
@@ -967,14 +997,12 @@ impl App {
                 self.record(None);
                 result?;
             }
-            Cmd::AutoPaste => {
-                if !p.isolated && !CGPreflightPostEventAccess() && !CGRequestPostEventAccess() {
-                    system::open_url(
-                        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-                    )
-                }
+            Cmd::AutoPaste | Cmd::CapturePermission => {
+                access::request(&p, cmd == Cmd::CapturePermission);
+                self.settings.refresh_permissions(&p);
                 self.refresh()
             }
+            Cmd::RevealApp => access::reveal(&p),
             Cmd::Update => {
                 if let Some(u) = &self.updater {
                     u.check()

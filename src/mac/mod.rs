@@ -42,18 +42,22 @@ fn rp(p: NSPoint) -> Point {
 fn hotkey_pressed(serial: u32) {
     dispatch(Event::Shortcut(serial))
 }
+mod access;
 mod diagnostics;
 mod trace;
 pub fn run() -> Result<()> {
     let mode = std::env::args_os().nth(1);
     let mode = mode.as_deref().and_then(|s| s.to_str());
+    if mode == Some("--permission-status") {
+        return access::report();
+    }
     if matches!(mode, Some("--version" | "-V")) {
         println!("Pastes {} (Rust)", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if matches!(mode, Some("--help" | "-h")) {
         println!(
-            "Pastes — macOS menu bar clipboard and capture shelf\n\n  pastes                     Run the menu bar app\n  pastes --self-test [DIR]   Run offline checks and render sample panels\n  pastes --integration-test  Test the isolated AppKit event loop\n  pastes --version           Print the version"
+            "Pastes — macOS menu bar clipboard and capture shelf\n\n  pastes                     Run the menu bar app\n  pastes --self-test [DIR]   Run offline checks and render sample panels\n  pastes --integration-test  Test the isolated AppKit event loop\n  pastes --permission-status Print this bundle's live permission checks\n  pastes --version           Print the version"
         );
         return Ok(());
     }
@@ -103,6 +107,8 @@ enum Cmd {
     Import,
     Purge,
     AutoPaste,
+    CapturePermission,
+    RevealApp,
     Login,
     Update,
     Language,
