@@ -6,7 +6,7 @@ Pastes 常驻 macOS 菜单栏。复制过的文字、富文本和图片可以搜
 
 Rust 重写以 [v1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd7b7663db7f921d814bab05d9b1) 为基线。应用代码使用 Rust 2024，通过 objc2 调用 AppKit、ScreenCaptureKit、AVKit、AVFoundation 等系统框架。存储使用系统 SQLite 和本地媒体目录。构建和打包使用 Cargo、Make 与 macOS 命令行工具。
 
-**源码版本为 1.3.0（构建 14）**。运行 `make run` 可从源码构建并启动 Rust 版。[1.2.1 安装包](https://github.com/flow2dream/pastes/releases/tag/v1.2.1) 仍是上一代 Swift 应用。本次源码标签保留原有 Sparkle 更新源。
+**[下载 Pastes 1.3.0（构建 14）](https://github.com/flow2dream/pastes/releases/download/v1.3.0/Pastes-1.3.0-arm64.dmg)** · Apple Silicon · macOS 26.0 及以上 · [SHA256SUMS](https://github.com/flow2dream/pastes/releases/download/v1.3.0/SHA256SUMS)
 
 历史和设置面板的四角沿圆弧裁剪，外侧保持透明。历史面板会按记录数量调整高度。固定项与最近复制的内容分组显示，多行记录预览前两行。输入关键词后，搜索框留在原位，面板只显示匹配的内容。单击记录仍会粘贴完整内容。
 
@@ -16,9 +16,17 @@ Rust 重写以 [v1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd
 
 [浅色界面与设置](docs/images/pastes-white.png) · [彩色背景效果](docs/images/pastes-history.png) · [深色模式](docs/images/pastes-dark.png)
 
-## 先试用 Pastes Rust
+## 安装与升级
 
-需要 macOS 26.0 或更高版本。打包脚本面向 Apple Silicon。先保存编辑，再右键菜单栏锤子，退出旧版 Pastes Rust 或 Pastes Dev。按[构建说明](#从源码构建)启动 **Pastes Rust 1.3.0.app**。菜单栏里会出现锤子图标，左键打开历史，右键可截图、打开图片架、导入文件、进入设置或退出。菜单栏应用没有 Dock 图标。初次运行若被系统拦截，请确认来源和校验值，或在本机从源码构建。
+1. 先保存临时截图和未提交的编辑，从菜单栏锤子退出旧版。打开下载的 DMG，将 `Pastes.app` 拖入「应用程序」，再从那里启动。
+2. 从 1.2.1 正式版升级会沿用原来的 SQLite 历史和图片架目录。建议先[备份数据](#数据与升级)。试用版与正式版使用独立的数据目录。
+3. 左键点菜单栏锤子打开历史，右键可截图、打开图片架、导入文件、进入设置或退出。应用没有 Dock 图标。
+
+应用沿用 1.2.1 的 Apple Development 证书签名，尚未做 Developer ID 公证。将校验文件和 DMG 放在同一目录，运行 `shasum -a 256 --check SHA256SUMS` 核对下载。此版本可从 [GitHub Release](https://github.com/flow2dream/pastes/releases/tag/v1.3.0) 手动安装。
+
+### 正式版和试用版
+
+[从源码构建](#从源码构建)时，`make run` 会打开独立的 **Pastes Rust 1.3.0.app**。下表列出两者的默认快捷键和应用标识。
 
 | 功能 | Pastes Rust 试用版 | Pastes 正式版 |
 | --- | --- | --- |
@@ -34,7 +42,7 @@ Rust 重写以 [v1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd
 
 ### 开启单击粘贴
 
-1. 在历史面板底部点「启用自动粘贴」，在「系统设置 → 隐私与安全性 → 辅助功能」中允许 **Pastes Rust 1.3.0**。也可以右键锤子打开「设置」，点顶部的「自动粘贴」卡片。点「在访达中显示」可以定位当前运行的应用。
+1. 在历史面板底部点「启用自动粘贴」，在「系统设置 → 隐私与安全性 → 辅助功能」中允许 **Pastes**（试用版为 **Pastes Rust 1.3.0**）。也可以右键锤子打开「设置」，点顶部的「自动粘贴」卡片。点「在访达中显示」可以定位当前运行的应用。
 2. 若 macOS 提示需要重新打开，请从菜单栏退出并打开同一份应用。确认「自动粘贴」卡片显示「已允许」。试用版沿用之前的试用历史、图片架和偏好设置。不同应用标识需要分别授权。
 3. 将光标放在一段文字中间，点锤子打开历史，再单击一条记录。内容会插入光标处。如果有选中文字，就会替换选区。
 
@@ -48,7 +56,7 @@ Rust 重写以 [v1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd
 
 ### 历史与粘贴
 
-- 点菜单栏锤子，直接单击记录即可粘贴。要搜索，点搜索框，或用 ⌘⌥⇧V 打开后直接输入关键词。回车粘贴第一个结果。右键菜单里的「复制」只写剪贴板，还可选择固定和删除。
+- 点菜单栏锤子，直接单击记录即可粘贴。要搜索，点搜索框，或按 ⌘⇧V（试用版用 ⌘⌥⇧V）后直接输入关键词。回车粘贴第一个结果。右键菜单里的「复制」只写剪贴板，还可选择固定和删除。
 - 固定面板可以连续点选。等待粘贴时，若你切换应用、点击别处或复制了新内容，原请求会取消。缺少辅助功能权限时，记录仍会复制，面板底部显示授权入口。
 - 点击窗口顶部图钉可以保持面板打开。底部垃圾桶清除未固定记录。历史上限默认 20，填 0 可取消限制。固定项计入总数，但不会因超限被移除。
 - 支持 RTF 和 Finder 复制的图片文件。会跳过来源标记为私密、临时、自动生成或 1Password 的内容。没有这些标记的敏感信息仍可能被记录。

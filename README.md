@@ -6,7 +6,7 @@ Pastes keeps searchable clipboard history in the menu bar. Hang copied images an
 
 The Rust rewrite is based on [Pastes 1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd7b7663db7f921d814bab05d9b1). It uses Rust 2024, native AppKit panels, ScreenCaptureKit, AVFoundation, AVKit and system SQLite.
 
-**Source version 1.3.0 (build 14).** Build this version from source with `make run`. The [1.2.1 disk image](https://github.com/flow2dream/pastes/releases/tag/v1.2.1) contains the previous Swift app. The Rust source tag leaves the Sparkle feed unchanged.
+**[Download Pastes 1.3.0 (build 14)](https://github.com/flow2dream/pastes/releases/download/v1.3.0/Pastes-1.3.0-arm64.dmg)** · Apple Silicon · macOS 26.0 or later · [SHA256SUMS](https://github.com/flow2dream/pastes/releases/download/v1.3.0/SHA256SUMS)
 
 History and Settings share a rounded edge with transparent corners and no outer shadow. The history window fits the matching records, with pinned and recent items grouped separately. Search stays at the top as results change. Multi-line previews show up to two lines. Clicking a row pastes the full item.
 
@@ -16,11 +16,19 @@ Open Settings and switch on **Solid panels** to hide the document behind history
 
 [History and settings over a white background](docs/images/pastes-white.png)
 
-## Try the app
+## Install or upgrade
 
-Use macOS 26.0 or newer. The packaging script targets Apple Silicon. Save pending edits and quit any previous Pastes Rust or Pastes Dev from the hammer menu. Follow the [build instructions](#build-and-test) to launch **Pastes Rust 1.3.0.app**. Look for a hammer in the menu bar. Click to open history. Right-click to capture, import, show the shelf, open settings or quit.
+1. Save pending edits and temporary screenshots. Quit the old app from the hammer menu. Open the DMG, drag `Pastes.app` into Applications and launch it there.
+2. The production app keeps the SQLite database and capture shelf from 1.2.1. [Back up the data directory](#data-and-privacy) before upgrading. Trial data stays separate.
+3. Click the hammer in the menu bar for history. Right-click to capture, import, show the shelf, open settings or quit.
 
-| Action | Pastes Rust | Pastes |
+The app uses the same Apple Development certificate as 1.2.1 and has no Developer ID notarization. To verify the download, put the DMG and checksum file in one folder and run `shasum -a 256 --check SHA256SUMS`. This version is available for manual installation from [GitHub Releases](https://github.com/flow2dream/pastes/releases/tag/v1.3.0).
+
+### Production and trial builds
+
+Following the [build instructions](#build-and-test) with `make run` opens **Pastes Rust 1.3.0.app**, a separate trial build. The table lists the default shortcuts and identifiers for each build.
+
+| Action | Pastes Rust trial | Pastes production |
 | --- | --- | --- |
 | History | ⌘⌥⇧V | ⌘⇧V |
 | Shelf | ⌃⌥⇧T | ⌃⌥T |
@@ -34,7 +42,7 @@ Both apps use the system clipboard. Their histories, media, preferences and perm
 
 ### Enable one-click paste
 
-Click **Enable auto-paste** at the bottom of history, then allow **Pastes Rust 1.3.0** under Privacy & Security → Accessibility. If macOS asks, quit and reopen this version. Right-click the hammer to open Settings. The Auto-paste and Screen capture cards at the top show each grant. Show in Finder locates the running build. Screen Recording is a separate permission used for screenshots. Each versioned trial has its own privacy entry and keeps the earlier trial’s data and preferences. Rebuilding an ad hoc signed app may invalidate its grants.
+Click **Enable auto-paste** at the bottom of history, then allow **Pastes** (or **Pastes Rust 1.3.0** for the trial) under Privacy & Security → Accessibility. If macOS asks, quit and reopen this version. Right-click the hammer to open Settings. The Auto-paste and Screen capture cards at the top show each grant. Show in Finder locates the running build. Screen Recording is a separate permission used for screenshots. Each versioned trial has its own privacy entry and keeps the earlier trial’s data and preferences. Rebuilding an ad hoc signed app may invalidate its grants.
 
 The debug app is named **Pastes Rust Debug**. Its bundle identifier, preferences and data directory use `com.pastes.app.pastes.rust.debug`.
 
@@ -42,7 +50,7 @@ The debug app is named **Pastes Rust Debug**. Its bundle identifier, preferences
 
 ### Clipboard history
 
-Place the cursor in the destination, click the hammer, then click a history row to paste at the cursor or replace the selection. Click the search field or use ⌘⌥⇧V to start typing a query. Return pastes the first match. Right-click and choose Copy to leave the destination unchanged. The context menu also offers pin and delete. Use the panel pin to keep the window open. Clearing history removes only unpinned records. The default history limit of 20 includes pinned records. Pins survive trimming. Set the limit to zero for unlimited history.
+Place the cursor in the destination, click the hammer, then click a history row to paste at the cursor or replace the selection. Click the search field or use ⌘⇧V (⌘⌥⇧V in the trial) to start typing a query. Return pastes the first match. Right-click and choose Copy to leave the destination unchanged. The context menu also offers pin and delete. Use the panel pin to keep the window open. Clearing history removes only unpinned records. The default history limit of 20 includes pinned records. Pins survive trimming. Set the limit to zero for unlimited history.
 
 Plain text, RTF, clipboard pixels and Finder image files are supported. Ordinary file thumbnails are skipped. If Accessibility access is missing, history offers an enable button and still copies the item. Switching apps, clicking elsewhere or changing the clipboard cancels a pending paste.
 
@@ -128,7 +136,7 @@ After signing the update and preparing a matching local feed, validate the DMG o
 cargo run --locked --example validate-update -- appcast.xml path/to/Pastes.dmg
 ```
 
-The tool checks the declared byte length and Ed25519 signature using the checkout’s trusted key before mounting a private copy read-only. It verifies the bundle identifier, code signature, build and display versions, feed title, minimum macOS version and embedded public key. The local trial DMG has no release-feed signature.
+The tool checks the declared byte length and Ed25519 signature using the checkout’s trusted key before mounting a private copy read-only. It verifies the bundle identifier, code signature, build and display versions, feed title, minimum macOS version and embedded public key. The GitHub DMG is distributed separately from the Sparkle feed.
 
 ## License
 
