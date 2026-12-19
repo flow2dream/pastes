@@ -15,7 +15,7 @@ const GROUP: f64 = 38.;
 const ROW_HEIGHT: f64 = 48.;
 struct Layout<'a> {
     s: &'a mut Scene,
-    theme: Theme,
+    palette: Palette,
     list: Rect,
     mouse: Option<Point>,
     top: f64,
@@ -44,9 +44,9 @@ impl Layout<'_> {
     }
     fn heading(&mut self, title: &str, icon: &'static str) {
         self.top -= GROUP;
-        let r = rect(EDGE, self.top, self.list.w - 34., GROUP);
+        let r = rect(EDGE + 8., self.top + 2., self.list.w - 50., GROUP);
         if r.clip(self.list).h > 0. {
-            section(self.s, self.theme, r, title, icon);
+            section(self.s, self.palette, r, title, icon);
         }
     }
     fn control(
@@ -61,19 +61,18 @@ impl Layout<'_> {
         if r.clip(self.list).h <= 0. {
             return;
         }
-        let t = self.theme;
+        let t = self.palette;
         let allowed = match cmd {
             Cmd::AutoPaste => self.grants.paste,
             Cmd::CapturePermission => self.grants.capture,
             _ => false,
         };
         let hover = self.hover(r);
-        self.s.capsule(r, t.control(hover));
-        self.s
-            .disc(rect(r.x + 12., r.y + 13., 40., 40.), icon, color);
+        t.button(self.s, r, hover);
+        t.symbol(self.s, rect(r.x + 12., r.y + 13., 40., 40.), icon, color);
         let w = r.w - 96.;
         self.s
-            .text(rect(r.x + 63., r.y + 32., w, 22.), title, 14.5, 0.31, WHITE);
+            .text(rect(r.x + 63., r.y + 32., w, 22.), title, 14.5, 0.29, t.ink);
         self.s.text(
             rect(r.x + 63., r.y + 13., w, 20.),
             detail,
@@ -83,7 +82,7 @@ impl Layout<'_> {
         );
         let mark = rect(r.right() - 32., r.center().y - 8., 16., 16.);
         if allowed {
-            self.s.disc(mark.inset(-2.), "checkmark", color);
+            t.symbol(self.s, mark.inset(-3.), "checkmark", draw::TEAL);
         } else {
             self.s.icon(
                 mark.inset(2.),
@@ -146,8 +145,23 @@ impl Layout<'_> {
         );
         let shot = rect(pair.right() - col, pair.y, col, pair.h);
         if shot.clip(self.list).h > 0. {
-            let t = self.theme;
-            self.s.glass(shot, 36., t.control(self.hover(shot)));
+            let active = self.hover(shot);
+            self.s.gradient(
+                shot,
+                22.,
+                if active {
+                    Color(0x003ca3, 1.)
+                } else {
+                    Color(0x0752bf, 1.)
+                },
+                if active {
+                    Color(0x0067c7, 1.)
+                } else {
+                    Color(0x0775dc, 1.)
+                },
+                55.,
+            );
+            self.s.border(shot.inset(0.5), 21.5, WHITE.a(0.35), 1.);
             let lens = rect(shot.x + 18., shot.top() - 65., 48., 48.);
             self.s.disc(lens, "viewfinder", BLUE);
             self.s
@@ -155,7 +169,7 @@ impl Layout<'_> {
             self.s.icon(
                 rect(shot.right() - 42., shot.top() - 39., 17., 17.),
                 "arrow.up.right",
-                t.secondary,
+                WHITE,
             );
             let title = p.l("框选截图", "Take a screenshot");
             self.s.text(
@@ -170,7 +184,7 @@ impl Layout<'_> {
                 p.bindings[2].label(),
                 14.,
                 0.22,
-                t.secondary,
+                WHITE,
             );
             self.hit(
                 shot,
@@ -182,31 +196,30 @@ impl Layout<'_> {
         if reveal.clip(self.list).h > 0. {
             let text = p.l("在访达中显示", "Show in Finder");
             let name = format!("{}.app", p.display_name());
-            self.s
-                .capsule(reveal, self.theme.control(self.hover(reveal)));
+            self.palette.button(self.s, reveal, self.hover(reveal));
             self.s.icon(
                 rect(reveal.x + 18., reveal.y + 14., 20., 20.),
                 "folder",
-                WHITE,
+                self.palette.accent,
             );
             self.s.text(
                 rect(reveal.x + 49., reveal.y, reveal.w - 205., reveal.h),
                 &name,
                 13.,
                 0.24,
-                WHITE,
+                self.palette.ink,
             );
             self.s.right(
                 rect(reveal.right() - 151., reveal.y, 110., reveal.h),
                 text,
                 12.,
                 0.22,
-                self.theme.secondary,
+                self.palette.secondary,
             );
             self.s.icon(
                 rect(reveal.right() - 30., reveal.y + 18., 12., 12.),
                 "chevron.right",
-                WHITE,
+                self.palette.secondary,
             );
             self.hit(reveal, Cmd::RevealApp, format!("{text} · {name}"));
         }
@@ -214,7 +227,7 @@ impl Layout<'_> {
     fn group(&mut self, rows: usize) -> Rect {
         let b = self.take(rows as f64 * ROW_HEIGHT + 12.);
         if b.clip(self.list).h > 0. {
-            self.s.glass(b, 30., self.theme.card);
+            self.palette.surface(self.s, b, 20.);
         }
         b
     }
@@ -237,44 +250,25 @@ impl Layout<'_> {
             return;
         }
         let cy = row.center().y;
-        let t = self.theme;
+        let t = self.palette;
         let p = self.p;
         if index > 0 {
             self.s.line(
                 &[pt(row.x + 50., row.top()), pt(row.right() - 15., row.top())],
-                WHITE.a(0.22),
+                t.divider,
                 0.65,
             );
         }
         if self.hover(row) && !matches!(accessory, Accessory::Disabled) {
-            // Keep white text legible while the pointer is over the row.
-            self.s.fill(row.inset(2.), 22., BLACK.a(0.16));
-            self.s.border(row.inset(2.), 22., WHITE.a(0.34), 0.8);
+            self.s.fill(row.inset(2.), 13., t.hover);
         }
         self.s
-            .icon(rect(row.x + 14., cy - 10., 20., 20.), icon, WHITE);
+            .icon(rect(row.x + 14., cy - 10., 20., 20.), icon, t.secondary);
         let mut space = 82.;
         let detail = match accessory {
             Accessory::Switch(on) => {
                 let track = rect(row.right() - 60., cy - 13., 45., 26.);
-                self.s.tile(
-                    track,
-                    13.,
-                    if on { BLUE } else { BLACK.a(0.34) },
-                    WHITE.a(0.57),
-                    0.65,
-                );
-                let knob = rect(track.x + if on { 21. } else { 2. }, track.y + 2., 22., 22.);
-                self.s.shadow(BLACK.a(0.22), 2., -1.);
-                self.s.oval(knob, WHITE, 0.);
-                self.s.pop();
-                if t.contrast {
-                    self.s.icon(
-                        knob.inset(6.),
-                        if on { "checkmark" } else { "xmark" },
-                        BLACK,
-                    );
-                }
+                t.toggle(self.s, track, on);
                 if on {
                     p.l("已开启", "On")
                 } else {
@@ -284,18 +278,21 @@ impl Layout<'_> {
             Accessory::Value(value, recording) => {
                 space = 144.;
                 let cap = rect(row.right() - 131., cy - 15., 118., 30.);
-                self.s
-                    .fill(cap, 15., if recording { t.primary() } else { WHITE });
+                self.s.fill(
+                    cap,
+                    15.,
+                    if recording {
+                        t.theme.primary()
+                    } else {
+                        t.accent.a(0.10)
+                    },
+                );
                 self.s.center(
                     cap,
                     value,
                     13.,
                     0.33,
-                    if recording {
-                        WHITE
-                    } else {
-                        Color(0x0056bd, 1.)
-                    },
+                    if recording { WHITE } else { t.accent },
                 );
                 value
             }
@@ -317,7 +314,7 @@ impl Layout<'_> {
             title,
             14.,
             0.23,
-            WHITE,
+            t.ink,
         );
         if !matches!(accessory, Accessory::Disabled) {
             self.hit(row, cmd, format!("{title} · {detail}"));
@@ -437,22 +434,20 @@ impl Layout<'_> {
             );
             if r.clip(self.list).h > 0. {
                 let hover = self.hover(r);
-                self.s.capsule(
-                    r,
-                    if hover && i == 2 {
-                        Color(0xc33730, 1.)
-                    } else {
-                        self.theme.control(hover)
-                    },
-                );
+                self.palette.button(self.s, r, hover);
+                let color = if i == 2 {
+                    self.palette.danger
+                } else {
+                    self.palette.accent
+                };
                 self.s
-                    .icon(rect(r.x + 15., r.y + 15., 16., 16.), icon, WHITE);
+                    .icon(rect(r.x + 15., r.y + 15., 16., 16.), icon, color);
                 self.s.center(
                     rect(r.x + 32., r.y, r.w - 42., r.h),
                     label,
                     12.5,
-                    0.27,
-                    WHITE,
+                    0.29,
+                    color,
                 );
                 self.hit(r, cmd, label);
             }
@@ -559,27 +554,62 @@ impl Settings {
             .then(|| self.win.local())
             .filter(|m| list.contains(*m));
         let mut s = Scene::default();
-        t.panel(&mut s, frame);
-        let title = p.l("设置", "Settings");
-        let badge = rect(EDGE, h - 61., draw::text_width(title, 18., 0.4) + 72., 46.);
-        s.capsule(badge, t.card);
-        s.disc(
-            rect(EDGE + 7., badge.y + 7., 32., 32.),
-            "gearshape.fill",
-            BLUE,
-        );
+        let palette = Palette::for_panels(t, p.solid_panels);
+        palette.base(&mut s, frame);
+        let close = rect(w - EDGE - 36., h - 52., 36., 36.);
         s.text(
-            rect(EDGE + 49., badge.y, badge.w - 61., badge.h),
-            title,
-            18.,
-            0.4,
-            WHITE,
+            rect(EDGE + 5., h - 56., w - 256., 44.),
+            p.l("设置", "Settings"),
+            21.,
+            0.38,
+            palette.ink,
         );
-        let close = rect(w - EDGE - 46., badge.y, 46., 46.);
-        s.capsule(close, t.control(hovered(&self.win, close)));
-        s.icon(close.inset(14.), "xmark", WHITE);
+        // A local preference can strengthen the backdrop. Never override a
+        // system request to reduce transparency or increase contrast.
+        if t.solid {
+            s.right(
+                rect(close.x - 238., close.y, 222., close.h),
+                p.l("实色面板 · 跟随系统", "Solid panels · System setting"),
+                12.5,
+                0.17,
+                palette.secondary,
+            );
+        } else {
+            let label = p.l("实色面板", "Solid panels");
+            let width = draw::text_width(label, 13., 0.18) + 72.;
+            let button = rect(close.x - width - 12., close.y, width, close.h);
+            if hovered(&self.win, button) {
+                s.fill(button, 18., palette.hover);
+            }
+            s.text(
+                rect(button.x + 9., button.y, width - 64., button.h),
+                label,
+                13.,
+                0.18,
+                palette.ink,
+            );
+            palette.toggle(
+                &mut s,
+                rect(button.right() - 49., button.y + 6., 40., 24.),
+                p.solid_panels,
+            );
+            let help = if p.solid_panels {
+                p.l(
+                    "已开启 · 关闭后恢复磨砂背景",
+                    "On · Turn off to restore frosted backgrounds",
+                )
+            } else {
+                p.l(
+                    "已关闭 · 完全遮住历史和设置后方的内容",
+                    "Off · Hide content behind history and settings",
+                )
+            };
+            s.hit(button, Cmd::SolidPanels, format!("{label} · {help}"));
+        }
+        palette.button(&mut s, close, hovered(&self.win, close));
+        s.icon(close.inset(11.), "xmark", palette.secondary);
         s.hit(close, Cmd::Close, p.l("关闭", "Close"));
-        s.clip(list, 0.);
+        s.clip(rect(EDGE - 1., list.y, w - 2. * EDGE + 2., list.h), 19.);
         // Measure using the same module sizes as rendering. Re-layout only
         // on a scroll past the bottom or a change of the viewport height.
         self.scroll = self.scroll.max(0.);
@@ -588,7 +618,7 @@ impl Settings {
             let start = list.top() + self.scroll - 1.;
             let mut grid = Layout {
                 s: &mut s,
-                theme: t,
+                palette,
                 list,
                 mouse,
                 top: start,
@@ -608,15 +638,15 @@ impl Settings {
         scrollbar(&mut s, list, self.maximum, self.scroll, t);
         if !notice.is_empty() {
             let r = rect(24., 16., w - 48., 42.);
-            s.capsule(r, t.hud);
+            palette.surface(&mut s, r, 16.);
             s.center(
                 rect(r.x + 18., r.y, r.w - 36., r.h),
                 notice,
                 13.,
                 0.25,
-                WHITE,
+                palette.ink,
             );
         }
-        self.win.view.set(s);
+        self.win.set_panel(s, palette.theme.solid);
     }
 }

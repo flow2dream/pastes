@@ -4,6 +4,7 @@ use objc2::runtime::AnyClass;
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use pastes::library::Limit;
 use std::ffi::c_void;
+const SOLID_PANELS: &str = "solidPanels";
 pub const ENABLED: &str = "captureShelfEnabled";
 pub const WATCH: &str = "captureWatchScreenshots";
 pub const COPIED: &str = "captureCopiedImages";
@@ -50,6 +51,7 @@ pub fn other_trial_running() -> bool {
 #[derive(Clone)]
 pub struct Prefs {
     pub en: bool,
+    pub solid_panels: bool,
     pub history: i64,
     pub shelf: usize,
     pub enabled: bool,
@@ -93,6 +95,7 @@ impl Prefs {
             debug,
             isolated,
             bindings,
+            solid_panels: flag(SOLID_PANELS, false),
             history: int("maxClipboardItems", 20).max(0) as i64,
             shelf: int("captureMaximumItems", 20).max(0) as usize,
             enabled: flag(ENABLED, false),
@@ -116,6 +119,7 @@ impl Prefs {
         d.setInteger_forKey(self.history as isize, &ns("maxClipboardItems"));
         d.setInteger_forKey(self.shelf as isize, &ns("captureMaximumItems"));
         for (key, b) in [
+            (SOLID_PANELS, self.solid_panels),
             (ENABLED, self.enabled),
             (WATCH, self.watch),
             (COPIED, self.copied),

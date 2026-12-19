@@ -393,6 +393,7 @@ define_class!(
 pub struct Window {
     pub panel: R<Panel>,
     pub view: R<Canvas>,
+    panel_surface: Option<R<NSGlassEffectView>>,
 }
 impl Window {
     pub fn new(id: Id, frame: Rect) -> Self {
@@ -444,20 +445,39 @@ impl Window {
         panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
         let bounds = rect(0., 0., frame.w, frame.h);
         let view = Canvas::create(id, bounds);
+        let mut panel_surface = None;
         if !passive {
             // Keep the canvas and its field editor in the same responder tree.
             // The native glass behind them samples the desktop without any
             // screen capture. The canvas keeps all mouse and keyboard handling.
             let host = NSView::initWithFrame(NSView::alloc(mt()), nr(bounds));
-            let backdrop = glass::Backdrop::install(&host, bounds, artwork);
-            view.ivars().backdrop.replace(Some(backdrop));
+            if matches!(id, Id::History | Id::Settings) {
+                // Diffuse the other app as a single surface, including space
+                // between groups and the footer of a non-key history window.
+                panel_surface = Some(glass::install_panel(&host, bounds));
+            } else {
+                let backdrop = glass::Backdrop::install(&host, bounds, artwork);
+                view.ivars().backdrop.replace(Some(backdrop));
+            }
             host.addSubview(&view);
             panel.setContentView(Some(&host));
         } else {
             panel.setContentView(Some(&view))
         }
         panel.setTitle(&ns("Pastes"));
-        Self { panel, view }
+        Self {
+            panel,
+            view,
+            panel_surface,
+        }
+    }
+    pub fn set_panel(&self, scene: Scene, solid: bool) {
+        if let Some(effect) = &self.panel_surface
+            && effect.isHidden() != solid
+        {
+            effect.setHidden(solid);
+        }
+        self.view.set(scene);
     }
     pub fn frame(&self) -> Rect {
         rr(self.panel.frame())
@@ -489,6 +509,15 @@ impl Window {
         let fields = self.view.ivars();
         let s = fields.scene.borrow();
         diagnostics::check_drawing(&s);
+        if let Some(effect) = &self.panel_surface {
+            assert_eq!(effect.style(), NSGlassEffectViewStyle::Regular);
+            let frame = rr(effect.frame());
+            assert!(
+                (frame.w - self.bounds().w).abs() < 2. && (frame.h - self.bounds().h).abs() < 2.,
+                "backdrop did not follow panel resize"
+            );
+            return usize::from(!effect.isHidden());
+        }
         fields
             .backdrop
             .borrow()

@@ -43,6 +43,106 @@ fn check_action(w: &Window, cmd: &Cmd) -> Rect {
     );
     r
 }
+/// Cover the photographed state as well as transitions into and out of it.
+fn check_short_history(dir: &Path, p: &Prefs) -> Result<()> {
+    let mut h = panels::HistoryPanel::new();
+    let mut snap = Snapshot::default();
+    let thumbs = panels::Thumbs::default();
+    for (i, content) in [
+        "周六下午三点，在湖边见。",
+        "周末野餐清单\n野餐垫、保温杯、苹果和鲜花。",
+        "从东门出发，沿湖走到松林。",
+        "明天记得带上相机",
+    ]
+    .iter()
+    .enumerate()
+    {
+        snap.history.push(Summary {
+            id: format!("short-{i}"),
+            content: (*content).to_owned(),
+            image: false,
+            pinned: false,
+            rich: false,
+            timestamp: 1725315180. - i as f64 * 405.,
+        });
+    }
+    let f = rr(ui::active_screen().visibleFrame()).inset(6.);
+    let origin = pt(
+        f.center().x - h.win.bounds().w / 2.,
+        f.top() - h.win.bounds().h,
+    );
+    h.win.panel.setFrameOrigin(np(origin));
+    h.needs_paste_access = true;
+    h.render(p, &snap, &thumbs, "");
+    let initial = h.win.frame();
+    let anchor = rr(h.search.frame()).center() + h.win.frame().origin();
+    if f.h >= 436. {
+        assert_eq!(initial.h, 436.);
+        assert_eq!(h.maximum, 0.);
+        let mut last = None;
+        for item in &snap.history {
+            let paste = check_action(&h.win, &Cmd::Paste(item.id.clone()));
+            let pin = check_action(&h.win, &Cmd::PinHistory(item.id.clone()));
+            let delete = check_action(&h.win, &Cmd::DeleteHistory(item.id.clone()));
+            assert!(pin.right() <= delete.x);
+            assert!(paste.contains(pin.center()) && paste.contains(delete.center()));
+            if let Some(previous) = last {
+                assert_eq!(paste.top(), previous);
+            }
+            last = Some(paste.y);
+        }
+        let action = check_action(&h.win, &Cmd::AutoPaste);
+        assert!((10.0..=20.).contains(&(last.unwrap() - action.top())));
+    }
+    h.win.snapshot(&dir.join("history-four.png"))?;
+    h.needs_paste_access = false;
+    h.render(p, &snap, &thumbs, "");
+    assert_eq!(initial, h.win.frame());
+    assert!(h.win.view.rect(&Cmd::AutoPaste).is_none());
+    for (query, expected) in [
+        ("野餐垫", Some("short-1")),
+        ("山顶", None),
+        ("", Some("short-0")),
+    ] {
+        h.search.setStringValue(&ns(query));
+        assert!(h.check_query());
+        h.render(p, &snap, &thumbs, "");
+        assert_eq!(h.first.as_deref(), expected);
+        assert_eq!(h.scroll, 0.);
+        assert_eq!(h.win.frame().top(), initial.top());
+        let current = rr(h.search.frame()).center() + h.win.frame().origin();
+        assert!(anchor.distance(current) < 1., "moving search field");
+        if let Some(id) = expected {
+            check_action(&h.win, &Cmd::Paste(id.to_owned()));
+        }
+        if !query.is_empty() {
+            check_action(&h.win, &Cmd::ClearSearch);
+        }
+    }
+    assert_eq!(initial, h.win.frame());
+    assert_eq!(
+        snap.history[1].content,
+        "周末野餐清单\n野餐垫、保温杯、苹果和鲜花。"
+    );
+    // A long group containing mixed row heights must scroll to its last item.
+    for i in 4..64 {
+        let mut item = snap.history[i % 4].clone();
+        item.id = format!("short-{i}");
+        snap.history.push(item);
+    }
+    snap.history[0].pinned = true;
+    h.invalidate();
+    h.scroll = 1_000_000.;
+    h.render(p, &snap, &thumbs, "");
+    assert!(h.maximum > 0. && h.scroll == h.maximum);
+    check_action(&h.win, &Cmd::Paste("short-63".into()));
+    assert!(h.win.view.rect(&Cmd::Paste("short-0".into())).is_none());
+    assert_eq!(h.win.view.hit(pt(177., 27.)), None);
+    println!(
+        "Four-item history, permission footer, stable search, mixed heights and scrolling passed"
+    );
+    Ok(())
+}
 fn check_controls(dir: &Path) -> Result<()> {
     for cmd in [
         Cmd::History,
@@ -112,12 +212,16 @@ fn check_controls(dir: &Path) -> Result<()> {
         let theme = Theme::new(dark, contrast, reduce);
         h.render_with_theme(&p, &empty, &thumbs, "", theme);
         settings.render_with_theme(&p, None, "", theme);
+        assert_eq!(
+            settings.win.view.rect(&Cmd::SolidPanels).is_none(),
+            contrast || reduce
+        );
         for window in [&h.win, &settings.win] {
             let slots = window.check_layout();
             if contrast || reduce {
                 assert_eq!(slots, 0);
             } else {
-                assert!((6..=24).contains(&slots));
+                assert_eq!(slots, 1, "a single backing should cover the full panel");
             }
         }
         if contrast {
@@ -192,7 +296,7 @@ fn check_controls(dir: &Path) -> Result<()> {
     }
     settings.win.snapshot(&dir.join("settings-small.png"))?;
     println!(
-        "Live glass slots, opaque fallbacks, symbols, native hits and bilingual compact settings passed"
+        "Full-panel glass, opaque fallbacks, symbols, native hits and bilingual compact settings passed"
     );
     Ok(())
 }
@@ -206,6 +310,7 @@ pub fn panels(dir: &Path) -> Result<()> {
     let mut p = Prefs::load(true);
     trace::check(&p, dir)?;
     check_controls(dir)?;
+    check_short_history(dir, &p)?;
     let mut h = panels::HistoryPanel::new();
     let mut settings = panels::Settings::new();
     let mut snap = Snapshot::default();
@@ -319,9 +424,9 @@ pub fn panels(dir: &Path) -> Result<()> {
     ))
     .unwrap();
     for index in (0..230).chain([6100, 9999]) {
-        h.scroll = index as f64 * 80.;
+        h.scroll = index as f64 * panels::ROW;
         h.render(&p, &snap, &thumbs, "");
-        assert!(h.missing.len() <= 7);
+        assert!(h.missing.len() <= (h.win.bounds().h / panels::ROW).ceil() as usize);
         for id in &h.missing {
             assert!(thumbs.request(id));
             assert!(!thumbs.request(id));
@@ -398,6 +503,30 @@ fn make_image(w: f64, h: f64, color: Color, caption: &str) -> Result<Vec<u8>> {
 pub fn app(dir: &Path) -> Result<()> {
     let root = Temp(std::env::temp_dir().join(format!("Pastes-Checks-{}", pastes::id())));
     let mut a = App::start(runtime::Hub::create(), true, Some(root.0.join("data")))?;
+    assert!(!a.prefs.solid_panels);
+    let normal = Theme::new(false, false, false);
+    for solid in [true, false] {
+        a.settings.render_with_theme(&a.prefs, None, "", normal);
+        let switch = check_action(&a.settings.win, &Cmd::SolidPanels);
+        let close = check_action(&a.settings.win, &Cmd::Close);
+        assert!(switch.right() < close.x);
+        a.command(Id::Settings, Cmd::SolidPanels)?;
+        assert_eq!(a.prefs.solid_panels, solid);
+        a.settings.render_with_theme(&a.prefs, None, "", normal);
+        a.history
+            .render_with_theme(&a.prefs, &a.snap, &a.thumbs, "", normal);
+        for win in [&a.settings.win, &a.history.win] {
+            assert_eq!(win.check_layout(), usize::from(!solid));
+        }
+        let label = a
+            .settings
+            .win
+            .view
+            .label_for(&Cmd::SolidPanels)
+            .expect("opaque preference");
+        assert!(label.contains(if solid { "已开启" } else { "已关闭" }));
+    }
+    println!("Local solid panel switch, system override and independent close button passed");
     for cmd in [Cmd::AutoPaste, Cmd::CapturePermission, Cmd::RevealApp] {
         a.command(Id::Settings, cmd)?;
         assert_eq!(a.settings.access, access::Status::default());

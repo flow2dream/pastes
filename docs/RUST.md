@@ -6,7 +6,7 @@
 
 对应原仓库 [v1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd7b7663db7f921d814bab05d9b1)。应用实现、界面绘制、事件分发、存储、自动测试和更新包校验工具均为 Rust。系统框架由 objc2 和少量 C ABI 绑定调用。保留项目图标、MIT 许可、已发布的 appcast 和旧版本发行说明。源码树不包含 Swift 源文件、SwiftPM 清单、Xcode 工程、WebView 或跨平台运行时。构建脚本使用 Bash 和苹果提供的打包工具。正式配置会下载校验过的 Sparkle 二进制框架。
 
-应用面向 macOS 26+。本地版本为 1.3.4，构建号 11，用来区别上游 1.2.1（6），无需依赖上游发布。历史文档中的版本与测试记录仅对应当时的版本。
+应用面向 macOS 26+。本地版本为 1.3.5，构建号 12，用来区别上游 1.2.1（6），无需依赖上游发布。历史文档中的版本与测试记录仅对应当时的版本。
 
 ## 代码导航
 
@@ -23,10 +23,16 @@
 | [src/mac/capture.rs](../src/mac/capture.rs) · [src/mac/editor.rs](../src/mac/editor.rs) · [src/mac/movie.rs](../src/mac/movie.rs) | 通过 ScreenCaptureKit 获取显示器帧，按原始像素渲染标注，使用 AVKit 播放和 AVFoundation 导出裁剪副本。 |
 | [src/mac/system.rs](../src/mac/system.rs) · [examples/validate-update.rs](../examples/validate-update.rs) | 偏好、旧截图目录恢复、登录项、系统面板、Sparkle 和离线更新签名验证。 |
 
+## 1.3.5 历史和设置面板
+
+- [历史窗口](../src/mac/panels.rs)和[设置窗口](../src/mac/panels/settings.rs)共用[浅色和深色配色](../src/mac/panels/style.rs)及整窗磨砂底层。列表按固定状态分组，行间使用细分隔线。打开「实色面板」时隐藏背景效果层，面板底色完全不透明。系统的降低透明度和增强对比度设置优先。
+- 显示前先计算内容高度，过滤时尽量固定搜索框的屏幕位置。四条单行记录共 417 点，其中一条换为两行时共 436 点。搜索无结果或只剩一条单行记录时为 225 点。最多 602 点，同时受屏幕可用高度限制。长列表按行高累计偏移二分查找可见范围。[查看白色文档前的四条记录](images/pastes-four.png)。
+- 「实色面板」使用本地偏好 `solidPanels`，默认关闭。1.3.5 的试用标识是 `com.pastes.app.pastes.rust.trial.1.3.5`，与 1.3.4 共用历史、媒体和应用偏好。切换版本前退出正在使用的试用版，首次使用新版时需独立授予辅助功能和屏幕录制权限。
+
 ## 1.3.4 白色背景对比度
 
 - 外层保留 Clear 玻璃，文字和图标所在的卡片改用 Regular 玻璃并加深底色。控件在悬停时保留深色衬底，列表的时间、类别和设置副标题略微加粗。切换材质不会读取桌面内容。
-- 使用相同的纯白测试窗口、示例记录和浅色外观，对比 1.3.3 与 1.3.4 的原生窗口。将图像转换为 sRGB，取首条记录字形亮部和右侧同一卡片的空白区域，按相对亮度估算对比度。正文约从 3.0∶1 提升至 7.1∶1，时间与类别约从 2.8∶1 提升至 6.9∶1。数值对应本机样例，实际效果还受系统版本、外观和后方内容影响。[查看白底样例](images/pastes-white.png)。
+- 使用相同的纯白测试窗口、示例记录和浅色外观，对比 1.3.3 与 1.3.4 的原生窗口。将图像转换为 sRGB，取首条记录字形亮部和右侧同一卡片的空白区域，按相对亮度估算对比度。正文约从 3.0∶1 提升至 7.1∶1，时间与类别约从 2.8∶1 提升至 6.9∶1。数值对应本机样例，实际效果还受系统版本、外观和后方内容影响。
 - 试用版的应用标识为 `com.pastes.app.pastes.rust.trial.1.3.4`。继续使用 1.3.3 的历史、图片架和偏好。切换时先退出正在运行的旧版，再给新版授权。无需删除旧版或重置隐私设置。
 
 ## 1.3.3 玻璃界面
@@ -52,7 +58,7 @@
 [授权检查脚本](../scripts/check-permissions.sh)通过 LaunchServices 在指定应用包中执行只读检查，同时验证返回的绝对路径和应用标识。使用 `make permissions` 检查已构建的试用版，也可以执行以下命令。
 
 ```sh
-./scripts/check-permissions.sh 'build/Release/Pastes Rust 1.3.4.app'
+./scripts/check-permissions.sh 'build/Release/Pastes Rust 1.3.5.app'
 ./scripts/check-permissions.sh 'build/Debug/Pastes Rust Debug.app'
 ```
 
@@ -80,12 +86,12 @@
 
 ## 已执行验证
 
-1.3.4 在 Apple Silicon、macOS 27.3、SDK 27.3 和 Rust 1.97.1 上验证。部署目标通过 Mach-O 元数据检查为 26.0。没有在 macOS 26 的实体机器复测。
+1.3.5 在 Apple Silicon、macOS 27.3、SDK 27.3 和 Rust 1.97.1 上验证。部署目标通过 Mach-O 元数据检查为 26.0。没有在 macOS 26 的实体机器复测。
 
 | 验证 | 范围 |
 | --- | --- |
 | `make check` | rustfmt 与 Clippy，覆盖全部 Cargo 目标，警告视为错误。 |
-| `make test-core` | macOS 共 49 项，含 2 项[玻璃材质与配色](../src/mac/draw.rs)、25 项[交互规则](../tests/interaction.rs)、20 项[持久化和故障注入](../tests/persistence.rs)、2 项[离线校验](../examples/validate-update.rs)。 |
+| `make test-core` | macOS 共 53 项，含 3 项[玻璃材质与配色](../src/mac/draw.rs)、3 项[历史布局与预览](../src/mac/panels.rs)、25 项[交互规则](../tests/interaction.rs)、20 项[持久化和故障注入](../tests/persistence.rs)、2 项[离线校验](../examples/validate-update.rs)。 |
 | `make test-native` | 真实 AppKit 事件循环、状态栏、隐藏窗口的合成鼠标及键盘事件、辅助功能按钮动作、捏合识别器与悬浮窗选择、Finder 服务回调、命名剪贴板、后台存储、临时库清理。 |
 | `--self-test` | 中英文、深浅色、1 万条合成历史、缩略图、Carbon 快捷键事件解析、异步复制取消、1× 和 2× 合成显示器图像跨线程传递与裁剪、标注、另存、悬浮图编辑、销毁、失败重试和挂回。原生视频测试使用 [64×64 的合成 H.264 视频](../tests/fixtures/fade.mov)，检验解码、缩略图、重复导入、播放器创建和一秒裁剪。 |
 | 双向兼容性 | 单独用原版的 ClipboardStore 和 CaptureLibrary 写入临时库，Rust 读取、修改并增加内容，再由原版读取。验证含 NUL 的中文、UUID、空富文本、图片字节、时间、固定状态和媒体关联。原版代码只在对照测试中使用。 |
@@ -94,7 +100,8 @@
 | 1.3.2 单击粘贴 | 原生事件循环内用隐藏面板的鼠标按下和抬起触发历史查找，生成的 ⌘V 交由私有菜单解析，用独立剪贴板向 NSTextView 中间插入文字。验证回车替换选区、只复制及点击别处取消。另在有投递权限的本地测试环境用两个独立进程验证按下和松开送达及光标插入，接收者仅为测试子进程。该检查不代表新版应用已经获准向用户的应用粘贴。 |
 | 1.3.3 玻璃界面 | 生成并检查 29 张离屏图，包括深浅色、实色回退、空状态、滚动、拖入、编辑器保存中和双播放器布局。验证小窗口下中英文操作区、原生视图命中、滑杆 1 至 40 像素、选中框与界面不进入导出图，并重跑单击粘贴事件测试。 |
 | 1.3.4 对比度 | 用浅色参考底检查普通、悬停、徽标、提示、主按钮和不透明模式的文字配色，验证面板和控件采用不同的材质。另对比纯白、灰色、彩色、深色和密集图案下的合成窗口。 |
-| 交付包 | 1.3.4 从源码 ZIP 解压构建，检查试用版 ZIP 解压后签名、标识、版本、架构及原生自测。此前只读挂载的正式版 DMG 对应 1.3.0。 |
+| 1.3.5 分组面板 | 验证 30 张离屏图、四条记录和权限底栏、过滤前后搜索位置、两种行高滚动、单击粘贴及实色开关。额外用两个自建窗口分别模拟带文字的白色文档与纯白页面，开启实色后两次采集的历史面板内部像素相同。 |
+| 交付包 | 1.3.5 从源码 ZIP 解压构建，检查试用版 ZIP 解压后签名、标识、版本、架构及原生自测。此前只读挂载的正式版 DMG 对应 1.3.0。 |
 
 离屏自测不会采集桌面，因此无法在 PNG 中显示窗口后的实时玻璃效果。文档截图是另用受控样例进程将同一版界面置于合成背景前，只采集该进程自己的窗口。浅色、深色、彩色和密集图案背景均做了对照。示例中的授权状态不代表本机实际授权。
 
@@ -107,9 +114,9 @@ make check
 make test
 make package-dev
 make package
-./scripts/test-native.sh 'build/Release/Pastes Rust 1.3.4.app'
+./scripts/test-native.sh 'build/Release/Pastes Rust 1.3.5.app'
 ./scripts/test-native.sh build/Distribution/Pastes.app
-'build/Release/Pastes Rust 1.3.4.app/Contents/MacOS/pastes' --self-test "$(mktemp -d)"
+'build/Release/Pastes Rust 1.3.5.app/Contents/MacOS/pastes' --self-test "$(mktemp -d)"
 ```
 
 ## 仍需人工验收

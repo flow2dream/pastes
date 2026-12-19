@@ -114,6 +114,7 @@ enum Cmd {
     Login,
     Update,
     Language,
+    SolidPanels,
     ResetKeys,
     AutoUpdate,
     Page(i32),

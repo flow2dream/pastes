@@ -502,6 +502,33 @@ mod tests {
         }
     }
     #[test]
+    fn panel_text_contrasts_with_both_extremes_of_the_backdrop() {
+        for dark in [false, true] {
+            for (contrast, reduce) in [(false, false), (true, false), (false, true)] {
+                let p = crate::mac::panels::Palette::for_panels(
+                    Theme::new(dark, contrast, reduce),
+                    false,
+                );
+                for backing in [[0.; 3], [1.; 3]] {
+                    let base = over(p.background, backing);
+                    let card = over(p.card, base);
+                    let hot = over(p.hover, card);
+                    for surface in [base, card, hot] {
+                        for label in [p.ink, p.secondary] {
+                            let a = luminance(surface);
+                            let b = luminance(over(label, surface));
+                            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                            assert!(ratio >= 4.5, "panel {surface:?}, text {label:?}: {ratio}");
+                        }
+                    }
+                }
+                if reduce || contrast {
+                    assert_eq!((p.background.1, p.card.1), (1., 1.));
+                }
+            }
+        }
+    }
+    #[test]
     fn clear_shell_and_regular_controls_use_separate_materials() {
         let mut scene = Scene::default();
         let t = Theme::new(false, false, false);

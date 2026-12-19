@@ -4,6 +4,22 @@ use super::*;
 use draw::Paint;
 use std::cell::RefCell;
 
+/// Use a single full-size glass layer for the two panels. The host follows
+/// system appearance, including when history opens without taking focus.
+pub(super) fn install_panel(host: &NSView, bounds: Rect) -> R<NSGlassEffectView> {
+    host.setWantsLayer(true);
+    let effect =
+        NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(mt()), nr(bounds.inset(0.65)));
+    effect.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    effect.setStyle(NSGlassEffectViewStyle::Regular);
+    effect.setCornerRadius(panels::PANEL_RADIUS);
+    effect.setAccessibilityElement(false);
+    host.addSubview(&effect);
+    effect
+}
+
 // The frozen image belongs below the glass. Resizing an overlay or changing
 // the selected tool doesn't modify the full-resolution image being exported.
 define_class!(

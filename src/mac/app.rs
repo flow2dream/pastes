@@ -553,8 +553,10 @@ impl App {
             .map(|h| h.anchor())
             .unwrap_or_else(|| rr(ui::active_screen().visibleFrame()).center());
         self.history.needs_paste_access = !self.prefs.isolated && !CGPreflightPostEventAccess();
-        self.history.show(mouse, anchor);
+        // Measure the filtered history before positioning the window. This also
+        // prevents a flash at the previous height on the first frame.
         self.render_history();
+        self.history.show(mouse, anchor);
     }
     fn history_copy(&mut self, key: String, paste: bool) {
         // A pinned panel may stay open across app switches. Capture the current
@@ -689,6 +691,9 @@ impl App {
             Event::Rescreen => {
                 self.presentation_epoch = self.presentation_epoch.wrapping_add(1);
                 self.hide_shelf();
+                if self.history.win.visible() {
+                    self.render_history();
+                }
                 self.update_limit(self.prefs.clone());
                 if self.capturing {
                     self.close_editors()
@@ -861,9 +866,10 @@ impl App {
                 self.hide_shelf();
                 self.notice.clear();
                 ui::activate();
-                self.settings.win.show(true);
                 self.settings.refresh_permissions(&p);
-                self.refresh()
+                self.settings
+                    .render(&p, self.updater.as_ref(), &self.notice);
+                self.settings.win.show(true);
             }
             Cmd::Close => match id {
                 Id::History => {
@@ -934,6 +940,11 @@ impl App {
             Cmd::CopyHistory(k) => self.history_copy(k, false),
             Cmd::PinHistory(k) => self.edit_data(move |s| s.history.pin(&k)),
             Cmd::DeleteHistory(k) => self.edit_data(move |s| s.history.delete(&k)),
+            Cmd::SolidPanels => {
+                self.prefs.solid_panels = !p.solid_panels;
+                self.prefs.save();
+                self.refresh()
+            }
             Cmd::Language => {
                 self.prefs.en = !p.en;
                 self.prefs.save();
