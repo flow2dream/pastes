@@ -8,13 +8,22 @@ use std::cell::RefCell;
 /// system appearance, including when history opens without taking focus.
 pub(super) fn install_panel(host: &NSView, bounds: Rect) -> R<NSGlassEffectView> {
     host.setWantsLayer(true);
-    let effect =
-        NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(mt()), nr(bounds.inset(0.65)));
+    // Clip the common parent so the glass and the canvas share an outline,
+    // even when the material is hidden or the history window changes size.
+    host.setClipsToBounds(true);
+    if let Some(layer) = host.layer() {
+        layer.setCornerRadius(panels::PANEL_RADIUS);
+        layer.setMasksToBounds(true);
+    }
+    let effect = NSGlassEffectView::initWithFrame(
+        NSGlassEffectView::alloc(mt()),
+        nr(bounds.inset(panels::PANEL_RIM)),
+    );
     effect.setAutoresizingMask(
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
     );
     effect.setStyle(NSGlassEffectViewStyle::Regular);
-    effect.setCornerRadius(panels::PANEL_RADIUS);
+    effect.setCornerRadius(panels::PANEL_RADIUS - panels::PANEL_RIM);
     effect.setAccessibilityElement(false);
     host.addSubview(&effect);
     effect

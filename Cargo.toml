@@ -1,6 +1,6 @@
 [package]
 name = "pastes"
-version = "1.3.5"
+version = "1.3.6"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT"
@@ -9,7 +9,7 @@ repository = "https://github.com/flow2dream/pastes"
 publish = false
 
 [package.metadata.pastes]
-build-number = 12
+build-number = 13
 
 [dependencies]
 sha2 = "0.10.9"

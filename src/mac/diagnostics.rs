@@ -28,6 +28,36 @@ pub(super) fn check_drawing(s: &Scene) {
     }
     assert_eq!(depth, 0);
 }
+/// Verify the transparent cutouts in the cached view at the actual backing
+/// scale. The native shadow and host clip are checked in Window::check_layout.
+pub(super) fn check_panel_corners(image: &NSBitmapImageRep, bounds: Rect) {
+    assert!(image.hasAlpha());
+    let (w, h) = (image.pixelsWide(), image.pixelsHigh());
+    let scale = pt(w as f64 / bounds.w, h as f64 / bounds.h);
+    let radius = panels::PANEL_RADIUS;
+    for y in 0..(radius * scale.y).ceil() as isize {
+        for x in 0..(radius * scale.x).ceil() as isize {
+            let dx = radius - (x as f64 + 0.5) / scale.x;
+            let dy = radius - (y as f64 + 0.5) / scale.y;
+            // Exclude the antialiased edge of the rounded stroke.
+            if dx.hypot(dy) <= radius + 1. {
+                continue;
+            }
+            for (i, j) in [
+                (x, y),
+                (w - 1 - x, y),
+                (x, h - 1 - y),
+                (w - 1 - x, h - 1 - y),
+            ] {
+                let alpha = image
+                    .colorAtX_y(i, j)
+                    .expect("corner pixel")
+                    .alphaComponent();
+                assert_eq!(alpha, 0., "visible pixel outside panel arc at ({i}, {j})");
+            }
+        }
+    }
+}
 fn check_action(w: &Window, cmd: &Cmd) -> Rect {
     let r = w
         .view
@@ -107,6 +137,7 @@ fn check_short_history(dir: &Path, p: &Prefs) -> Result<()> {
         h.search.setStringValue(&ns(query));
         assert!(h.check_query());
         h.render(p, &snap, &thumbs, "");
+        h.win.check_layout();
         assert_eq!(h.first.as_deref(), expected);
         assert_eq!(h.scroll, 0.);
         assert_eq!(h.win.frame().top(), initial.top());
@@ -120,6 +151,7 @@ fn check_short_history(dir: &Path, p: &Prefs) -> Result<()> {
         }
     }
     assert_eq!(initial, h.win.frame());
+    h.win.snapshot(&dir.join("history-restored.png"))?;
     assert_eq!(
         snap.history[1].content,
         "周末野餐清单\n野餐垫、保温杯、苹果和鲜花。"

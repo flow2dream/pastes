@@ -397,10 +397,9 @@ pub struct Window {
 }
 impl Window {
     pub fn new(id: Id, frame: Rect) -> Self {
-        let shadow = matches!(
-            id,
-            Id::History | Id::Settings | Id::Movie(_) | Id::ZoomLog | Id::Preview
-        );
+        // AppKit draws the window shadow outside the content layer's mask.
+        // The history and settings panels use their own inset rim instead.
+        let shadow = matches!(id, Id::Movie(_) | Id::ZoomLog | Id::Preview);
         let artwork = matches!(id, Id::Editor(_) | Id::Floating(_));
         let passive = matches!(id, Id::Preview | Id::Flight(_));
         let mask = if id == Id::Settings {
@@ -510,11 +509,16 @@ impl Window {
         let s = fields.scene.borrow();
         diagnostics::check_drawing(&s);
         if let Some(effect) = &self.panel_surface {
+            assert!(!self.panel.isOpaque() && !self.panel.hasShadow());
+            let host = self.panel.contentView().expect("panel host");
+            let layer = host.layer().expect("layer-backed panel");
+            assert!(host.clipsToBounds() && layer.masksToBounds());
+            assert_eq!(layer.cornerRadius(), panels::PANEL_RADIUS);
             assert_eq!(effect.style(), NSGlassEffectViewStyle::Regular);
-            let frame = rr(effect.frame());
-            assert!(
-                (frame.w - self.bounds().w).abs() < 2. && (frame.h - self.bounds().h).abs() < 2.,
-                "backdrop did not follow panel resize"
+            assert_eq!(rr(effect.frame()), self.bounds().inset(panels::PANEL_RIM));
+            assert_eq!(
+                effect.cornerRadius() + panels::PANEL_RIM,
+                layer.cornerRadius()
             );
             return usize::from(!effect.isHidden());
         }
@@ -533,6 +537,9 @@ impl Window {
             .bitmapImageRepForCachingDisplayInRect(r)
             .ok_or("Cannot allocate snapshot")?;
         view.cacheDisplayInRect_toBitmapImageRep(r, &rep);
+        if self.panel_surface.is_some() {
+            diagnostics::check_panel_corners(&rep, self.bounds());
+        }
         pastes::atomic_write(dest, &board::as_png(&rep)?)
     }
 }

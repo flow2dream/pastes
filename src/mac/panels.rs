@@ -84,8 +84,7 @@ fn hovered(win: &Window, r: Rect) -> bool {
     win.visible() && r.contains(win.local())
 }
 mod style;
-pub(super) use style::Palette;
-pub(super) use style::RADIUS as PANEL_RADIUS;
+pub(super) use style::{Palette, RADIUS as PANEL_RADIUS, RIM as PANEL_RIM};
 
 fn section(s: &mut Scene, palette: Palette, r: Rect, title: &str, icon: &'static str) {
     let c = palette.secondary;

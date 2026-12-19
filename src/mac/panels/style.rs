@@ -2,7 +2,9 @@
 //! appearance for text. Floating tools over user images keep their own palette.
 use super::*;
 
+// RADIUS follows the outer clip. All inset paths share its arc center.
 pub(in crate::mac) const RADIUS: f64 = 26.;
+pub(in crate::mac) const RIM: f64 = 1.;
 
 #[derive(Clone, Copy)]
 pub(in crate::mac) struct Palette {
@@ -56,20 +58,22 @@ impl Palette {
         }
     }
     pub fn base(self, s: &mut Scene, bounds: Rect) {
-        let b = bounds.inset(0.65);
+        // A stroke straddles its path. Draw the entire border inside the mask.
+        let edge = RIM * 0.5;
         s.tile(
-            b,
-            RADIUS,
+            bounds.inset(edge),
+            RADIUS - edge,
             self.background,
             self.ink.a(if self.theme.contrast { 0.62 } else { 0.18 }),
-            0.9,
+            RIM,
         );
         if !self.theme.solid {
+            let highlight = RIM + edge;
             s.border(
-                b.inset(0.85),
-                RADIUS - 1.,
+                bounds.inset(highlight),
+                RADIUS - highlight,
                 WHITE.a(if self.theme.dark { 0.11 } else { 0.72 }),
-                1.,
+                RIM,
             );
         }
     }
