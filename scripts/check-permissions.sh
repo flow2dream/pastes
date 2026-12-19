@@ -12,11 +12,11 @@ fi
 app="$(cd "$app" && pwd -P)"
 plist="$app/Contents/Info.plist"
 bundle_id="$(/usr/bin/plutil -extract CFBundleIdentifier raw "$plist")"
-# A 1.3.0 build does not know the diagnostic flag and would launch normally.
+# Legacy Pastes Dev builds lack the diagnostic flag and would launch normally.
 version="$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$plist")"
 case "$bundle_id" in
     com.pastes.app.pastes.rust|com.pastes.app.pastes.rust.debug|"com.pastes.app.pastes.rust.trial.$version") ;;
-    *) echo 'Use the Rust 1.3.1 or newer trial or debug bundle.' >&2; exit 2 ;;
+    *) echo 'Use a Pastes Rust trial or debug bundle with permission diagnostics.' >&2; exit 2 ;;
 esac
 /usr/bin/codesign --verify --deep --strict "$app"
 work="$(mktemp -d "${TMPDIR:-/tmp}/Pastes-Access.XXXXXXXX")"

@@ -32,6 +32,8 @@ test -s "$app/Contents/Resources/DEPENDENCY_LICENSES.txt"
 test "$(/usr/bin/plutil -extract LSMinimumSystemVersion raw "$plist")" = 26.0
 version="$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$plist")"
 test "$version" = "$trial_version"
+build_number="$(awk '/^build-number =/ { print $3; exit }' "$trial_project/Cargo.toml")"
+test "$(/usr/bin/plutil -extract CFBundleVersion raw "$plist")" = "$build_number"
 test "$("$bin" --version)" = "Pastes $version (Rust)"
 /usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$bin"
 /usr/bin/otool -l "$bin" | /usr/bin/awk '$1 == "minos" && $2 == "26.0" { ok = 1 } END { exit !ok }'
