@@ -180,7 +180,7 @@ impl App {
                     "Or drop images or videos here",
                 ),
                 13.,
-                0.15,
+                0.22,
                 t.secondary,
             );
             s.hit(b, Cmd::Shot, p.l("框选截图", "Take a screenshot"));
@@ -343,6 +343,7 @@ impl App {
             let b = rect(x, 12., 38., 38.);
             if cmd == Cmd::Shot {
                 s.disc(b, icon, BLUE);
+                s.oval(b, BLACK.a(0.28), 0.9);
             } else {
                 s.capsule(b, t.badge());
                 s.icon(b.inset(10.), icon, WHITE);

@@ -4,22 +4,24 @@
 
 Pastes keeps searchable clipboard history in the menu bar. Hang copied images and imported videos at the top of a display, annotate a screenshot or pull down a reference image that floats above your work.
 
-The Rust rewrite is based on [Pastes 1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd7b7663db7f921d814bab05d9b1). It uses Rust 2024, native AppKit panels, ScreenCaptureKit, AVFoundation, AVKit and system SQLite. **1.3.3 (build 10) is an unpublished local build.** The existing appcast and prior release notes describe the previously shipped app.
+The Rust rewrite is based on [Pastes 1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd7b7663db7f921d814bab05d9b1). It uses Rust 2024, native AppKit panels, ScreenCaptureKit, AVFoundation, AVKit and system SQLite. **1.3.4 (build 11) is an unpublished local build.** The existing appcast and prior release notes describe the previously shipped app.
 
-History, settings, the shelf, floating images, annotation and video controls use native macOS glass. Colors follow the window behind each control. Turn on Reduce Transparency or Increase Contrast in System Settings → Accessibility → Display for solid surfaces. The previews use synthetic data, backgrounds and permission states.
+History, settings, the shelf, floating images, annotation and video controls use native macOS glass. The outer panel picks up the color of the window behind it. Darker glass under text and controls improves readability over white documents. Turn on Reduce Transparency or Increase Contrast in System Settings → Accessibility → Display for solid surfaces. The previews use synthetic data, backgrounds and permission states.
 
 ![Clipboard history in dark mode](docs/images/pastes-dark.png)
 
+[History and settings over a white background](docs/images/pastes-white.png)
+
 ## Try the app
 
-Use macOS 26.0 or newer. The packaged applications target Apple Silicon. Save pending edits, quit any previous Pastes Rust or Pastes Dev from the hammer menu, unzip **Pastes Rust 1.3.3.app** and open it, or build from source below. Look for a hammer in the menu bar. Click to open history. Right-click to capture, import, show the shelf, open settings or quit.
+Use macOS 26.0 or newer. The packaged applications target Apple Silicon. Save pending edits, quit any previous Pastes Rust or Pastes Dev from the hammer menu, unzip **Pastes Rust 1.3.4.app** and open it, or build from source below. Look for a hammer in the menu bar. Click to open history. Right-click to capture, import, show the shelf, open settings or quit.
 
 | Action | Pastes Rust | Pastes |
 | --- | --- | --- |
 | History | ⌘⌥⇧V | ⌘⇧V |
 | Shelf | ⌃⌥⇧T | ⌃⌥T |
 | Screenshot | ⌃⌥⇧S | ⌃⌥S |
-| Bundle ID | `com.pastes.app.pastes.rust.trial.1.3.3` | `com.pastes.app.pastes` |
+| Bundle ID | `com.pastes.app.pastes.rust.trial.1.3.4` | `com.pastes.app.pastes` |
 | Preferences | `com.pastes.app.pastes.rust` | `com.pastes.app.pastes` |
 | Data directory | `com.pastes.app.pastes.dev` | `com.pastes.app.pastes` |
 | Software updates | Disabled | Sparkle 2.10.1 |
@@ -28,7 +30,7 @@ Both apps use the system clipboard. Their histories, media, preferences and perm
 
 ### Enable one-click paste
 
-Click **Enable auto-paste** at the bottom of history, then allow **Pastes Rust 1.3.3** under Privacy & Security → Accessibility. If macOS asks, quit and reopen this version. Right-click the hammer to open Settings. The Auto-paste and Screen capture cards at the top show each grant. Show in Finder locates the running build. Screen Recording is a separate permission used for screenshots. Each versioned trial has its own privacy entry and keeps the earlier trial’s data and preferences. Rebuilding an ad hoc signed app may invalidate its grants.
+Click **Enable auto-paste** at the bottom of history, then allow **Pastes Rust 1.3.4** under Privacy & Security → Accessibility. If macOS asks, quit and reopen this version. Right-click the hammer to open Settings. The Auto-paste and Screen capture cards at the top show each grant. Show in Finder locates the running build. Screen Recording is a separate permission used for screenshots. Each versioned trial has its own privacy entry and keeps the earlier trial’s data and preferences. Rebuilding an ad hoc signed app may invalidate its grants.
 
 The debug app is named **Pastes Rust Debug**. Its bundle identifier, preferences and data directory use `com.pastes.app.pastes.rust.debug`.
 
@@ -44,7 +46,7 @@ Plain text, RTF, clipboard pixels and Finder image files are supported. Ordinary
 
 ![Pastes shelf with synthetic media](docs/images/pastes-shelf.png)
 
-Enable the shelf in Settings. Reveal it with the keyboard or menu bar. Hovering over the top edge alone never opens it. Add items by copying images, dropping files, selecting Import, or using the **Add to Pastes Capture Shelf** Finder service. The trial service includes “Pastes Rust 1.3.3” in its name. Service imports are pinned.
+Enable the shelf in Settings. Reveal it with the keyboard or menu bar. Hovering over the top edge alone never opens it. Add items by copying images, dropping files, selecting Import, or using the **Add to Pastes Capture Shelf** Finder service. The trial service includes “Pastes Rust 1.3.4” in its name. Service imports are pinned.
 
 - Hover over an image to preview. Click to copy, double-click to open, long-press to edit, or right-click for more actions. Delete removes the selected card. Use ⌘Z to undo a single removal or an entire left/right batch, including pinned items. Esc dismisses the shelf.
 - Dragging out supplies a disposable file copy. Moving that copy in Finder or sending it to Trash removes the corresponding shelf item. Purge removed files to free their disk space permanently. Imported originals and clipboard history remain independent.
@@ -101,10 +103,10 @@ make run
 | `make run` | Build and open the optimized Pastes Rust trial |
 | `make run-debug` | Run Pastes Rust Debug with its own identity |
 | `make permissions` | Check the existing trial through LaunchServices without rebuilding, prompting, pasting or capturing |
-| `make release` | Optimized `build/Release/Pastes Rust 1.3.3.app` |
+| `make release` | Optimized `build/Release/Pastes Rust 1.3.4.app` |
 | `make distribution` | `build/Distribution/Pastes.app` with verified Sparkle framework |
 | `make package-dev` | Signed development ZIP, re-extracted for verification, plus SHA-256 file |
-| `make package` | arm64 DMG and `SHA256SUMS` under `build/releases/v1.3.3/` |
+| `make package` | arm64 DMG and `SHA256SUMS` under `build/releases/v1.3.4/` |
 | `make check` | Formatting and Clippy with warnings as errors |
 | `make test-core` | Rust tests and offline validator tests |
 | `make test-native` | Development bundle, signatures, native event loop and isolated fixtures |

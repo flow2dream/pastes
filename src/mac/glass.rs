@@ -1,5 +1,5 @@
 //! Live, per-control Liquid Glass. Keep the AppKit backdrop and the hit-tested
-//! canvas in sibling views. Clear glass never owns focus or handles a click.
+//! canvas in sibling views. Glass never owns focus or handles a click.
 use super::*;
 use draw::Paint;
 use std::cell::RefCell;
@@ -35,7 +35,7 @@ impl Artwork {
 struct Slot {
     clip: R<NSView>,
     glass: R<NSGlassEffectView>,
-    geometry: Option<(Rect, Rect, f64)>,
+    geometry: Option<(Rect, Rect, f64, NSGlassEffectViewStyle)>,
 }
 impl Slot {
     fn new(root: &NSView) -> Self {
@@ -47,9 +47,7 @@ impl Slot {
         }
         clip.setAccessibilityElement(false);
         let glass = NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(mt()), NSRect::ZERO);
-        glass.setStyle(NSGlassEffectViewStyle::Clear);
-        // Clear controls carry white labels in both system appearances. Limit
-        // the dark material to this layer, leaving the search editor native.
+        // Apply Dark Aqua only to the material behind the white labels.
         let dark = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua });
         glass.setAppearance(dark.as_deref());
         glass.setAccessibilityElement(false);
@@ -61,9 +59,14 @@ impl Slot {
             geometry: None,
         }
     }
-    fn place(&mut self, frame: Rect, viewport: Rect, radius: f64) {
-        if self.geometry == Some((frame, viewport, radius)) {
+    fn place(&mut self, frame: Rect, viewport: Rect, radius: f64, style: NSGlassEffectViewStyle) {
+        if self.geometry == Some((frame, viewport, radius, style)) {
             return;
+        }
+        // The shell stays clear. Cards and standalone controls have a regular
+        // backing for contrast even when the window underneath is pure white.
+        if self.glass.style() != style {
+            self.glass.setStyle(style);
         }
         // Preserve the original curvature as the row scrolls past either edge.
         self.clip.setFrame(nr(viewport));
@@ -77,7 +80,7 @@ impl Slot {
         if self.geometry.is_none() {
             self.clip.setHidden(false);
         }
-        self.geometry = Some((frame, viewport, radius));
+        self.geometry = Some((frame, viewport, radius, style));
     }
 }
 
@@ -124,7 +127,7 @@ impl Backdrop {
                 Paint::Pop => {
                     clips.pop();
                 }
-                Paint::Glass(frame, radius, c) if c.1 < 1. => {
+                Paint::Glass(frame, radius, c, style) if c.1 < 1. => {
                     let region = frame.inset(-2.).clip(clip);
                     if region.h < 1. || region.w < 1. {
                         continue;
@@ -132,7 +135,7 @@ impl Backdrop {
                     if used == self.slots.len() {
                         self.slots.push(Slot::new(&self.root));
                     }
-                    self.slots[used].place(*frame, region, *radius);
+                    self.slots[used].place(*frame, region, *radius, *style);
                     used += 1;
                 }
                 _ => {}

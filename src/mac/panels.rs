@@ -416,15 +416,15 @@ impl HistoryPanel {
                         rect(x, row.y + 25., tw, 19.),
                         detail,
                         13.,
-                        0.14,
+                        0.21,
                         t.secondary,
                     );
                 }
                 s.text(
                     rect(x, row.y + if two { 7. } else { 14. }, tw, 18.),
                     meta,
-                    12.,
-                    0.15,
+                    12.5,
+                    0.22,
                     t.secondary,
                 );
                 for (offset, name, cmd, label) in [
@@ -456,7 +456,7 @@ impl HistoryPanel {
                     if hot || selected {
                         s.oval(r.inset(1.), WHITE, 0.);
                     } else if hover {
-                        s.oval(r.inset(1.), WHITE.a(0.14), 0.);
+                        s.oval(r.inset(1.), BLACK.a(0.15), 0.);
                     }
                     let c = if hot && delete {
                         RED
@@ -465,7 +465,7 @@ impl HistoryPanel {
                     } else {
                         t.secondary
                     };
-                    s.icon(r.inset(if delete { 10. } else { 8. }), name, c);
+                    s.icon(r.inset(if delete { 9. } else { 7. }), name, c);
                     s.hit(area, cmd, label);
                 }
             }
@@ -509,7 +509,7 @@ impl HistoryPanel {
                     p.l("试试其他关键词", "Try a different keyword")
                 },
                 13.,
-                0.13,
+                0.20,
                 t.secondary,
             );
         }

@@ -20,7 +20,7 @@ pub(super) fn check_drawing(s: &Scene) {
                     "Unknown symbol {name}"
                 );
             }
-            Paint::Glass(r, radius, _) => {
+            Paint::Glass(r, radius, _, _) => {
                 assert!(r.w > 0. && r.h > 0. && *radius <= r.w.min(r.h) / 2.);
             }
             _ => {}

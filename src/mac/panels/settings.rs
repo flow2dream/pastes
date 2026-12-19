@@ -77,8 +77,8 @@ impl Layout<'_> {
         self.s.text(
             rect(r.x + 63., r.y + 13., w, 20.),
             detail,
-            12.8,
-            0.15,
+            13.,
+            0.22,
             t.secondary,
         );
         let mark = rect(r.right() - 32., r.center().y - 8., 16., 16.);
@@ -169,7 +169,7 @@ impl Layout<'_> {
                 rect(shot.x + 22., shot.y + 16., shot.w - 38., 23.),
                 p.bindings[2].label(),
                 14.,
-                0.18,
+                0.22,
                 t.secondary,
             );
             self.hit(
@@ -200,7 +200,7 @@ impl Layout<'_> {
                 rect(reveal.right() - 151., reveal.y, 110., reveal.h),
                 text,
                 12.,
-                0.18,
+                0.22,
                 self.theme.secondary,
             );
             self.s.icon(
@@ -247,7 +247,9 @@ impl Layout<'_> {
             );
         }
         if self.hover(row) && !matches!(accessory, Accessory::Disabled) {
-            self.s.fill(row.inset(2.), 22., WHITE.a(0.12));
+            // Keep white text legible while the pointer is over the row.
+            self.s.fill(row.inset(2.), 22., BLACK.a(0.16));
+            self.s.border(row.inset(2.), 22., WHITE.a(0.34), 0.8);
         }
         self.s
             .icon(rect(row.x + 14., cy - 10., 20., 20.), icon, WHITE);
@@ -258,8 +260,8 @@ impl Layout<'_> {
                 self.s.tile(
                     track,
                     13.,
-                    if on { BLUE } else { BLACK.a(0.23) },
-                    WHITE.a(0.31),
+                    if on { BLUE } else { BLACK.a(0.34) },
+                    WHITE.a(0.57),
                     0.65,
                 );
                 let knob = rect(track.x + if on { 21. } else { 2. }, track.y + 2., 22., 22.);
@@ -283,7 +285,7 @@ impl Layout<'_> {
                 space = 144.;
                 let cap = rect(row.right() - 131., cy - 15., 118., 30.);
                 self.s
-                    .fill(cap, 15., if recording { BLUE } else { WHITE.a(0.95) });
+                    .fill(cap, 15., if recording { t.primary() } else { WHITE });
                 self.s.center(
                     cap,
                     value,
@@ -292,7 +294,7 @@ impl Layout<'_> {
                     if recording {
                         WHITE
                     } else {
-                        Color(0x0064cd, 1.)
+                        Color(0x0056bd, 1.)
                     },
                 );
                 value
@@ -304,7 +306,7 @@ impl Layout<'_> {
                     rect(row.right() - 101., row.y, 86., row.h),
                     text,
                     12.,
-                    0.15,
+                    0.22,
                     t.secondary,
                 );
                 text
