@@ -22,7 +22,9 @@ Rust 重写以 [v1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd
 2. 从 1.2.1 正式版升级会沿用原来的 SQLite 历史和图片架目录。建议先[备份数据](#数据与升级)。试用版与正式版使用独立的数据目录。
 3. 左键点菜单栏锤子打开历史，右键可截图、打开图片架、导入文件、进入设置或退出。应用没有 Dock 图标。
 
-应用沿用 1.2.1 的 Apple Development 证书签名，尚未做 Developer ID 公证。将校验文件和 DMG 放在同一目录，运行 `shasum -a 256 --check SHA256SUMS` 核对下载。此版本可从 [GitHub Release](https://github.com/flow2dream/pastes/releases/tag/v1.3.0) 手动安装。
+应用沿用 1.2.1 的 Apple Development 证书签名，尚未做 Developer ID 公证。将校验文件和 DMG 放在同一目录，运行 `shasum -a 256 --check SHA256SUMS` 核对下载。
+
+**从旧版更新时**，右键点击菜单栏锤子，打开「设置」并点击「检查更新」。1.2.1 会从 [Sparkle 更新源](appcast.xml) 检查是否有新版本，你可以查看更新说明后再决定是否安装。若网络暂时无法读取更新源，也可以从 [GitHub Release](https://github.com/flow2dream/pastes/releases/tag/v1.3.0) 下载同一份安装包。试用版和调试版关闭了更新检查。
 
 ### 正式版和试用版
 

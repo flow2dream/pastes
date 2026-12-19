@@ -22,7 +22,9 @@ Open Settings and switch on **Solid panels** to hide the document behind history
 2. The production app keeps the SQLite database and capture shelf from 1.2.1. [Back up the data directory](#data-and-privacy) before upgrading. Trial data stays separate.
 3. Click the hammer in the menu bar for history. Right-click to capture, import, show the shelf, open settings or quit.
 
-The app uses the same Apple Development certificate as 1.2.1 and has no Developer ID notarization. To verify the download, put the DMG and checksum file in one folder and run `shasum -a 256 --check SHA256SUMS`. This version is available for manual installation from [GitHub Releases](https://github.com/flow2dream/pastes/releases/tag/v1.3.0).
+The app uses the same Apple Development certificate as 1.2.1 and has no Developer ID notarization. To verify the download, put the DMG and checksum file in one folder and run `shasum -a 256 --check SHA256SUMS`.
+
+To **update an earlier release**, right-click the hammer, open Settings and choose Check for Updates. The production app reads the [Sparkle feed](appcast.xml) and lets you review the update before installing. If the feed is unreachable, download the same DMG from [GitHub Releases](https://github.com/flow2dream/pastes/releases/tag/v1.3.0). Trial and debug builds have update checks disabled.
 
 ### Production and trial builds
 
@@ -136,7 +138,7 @@ After signing the update and preparing a matching local feed, validate the DMG o
 cargo run --locked --example validate-update -- appcast.xml path/to/Pastes.dmg
 ```
 
-The tool checks the declared byte length and Ed25519 signature using the checkout’s trusted key before mounting a private copy read-only. It verifies the bundle identifier, code signature, build and display versions, feed title, minimum macOS version and embedded public key. The GitHub DMG is distributed separately from the Sparkle feed.
+The tool checks the declared byte length and Ed25519 signature using the checkout’s trusted key before mounting a private copy read-only. It verifies the bundle identifier, code signature, build and display versions, feed title, minimum macOS version and embedded public key. The Sparkle enclosure points to the same DMG as the GitHub release.
 
 ## License
 
