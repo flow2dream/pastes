@@ -4,9 +4,9 @@
 
 ## 基线和范围
 
-对应原仓库 [v1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd7b7663db7f921d814bab05d9b1)。应用实现、界面绘制、事件分发、存储、自动测试和更新包校验工具均为 Rust。系统框架由 objc2 和少量 C ABI 绑定调用。保留项目图标、MIT 许可、已发布的 appcast 和旧版本发行说明。源码树不包含 Swift 源文件、SwiftPM 清单、Xcode 工程、WebView 或跨平台运行时。构建脚本使用 Bash 和苹果提供的打包工具。正式配置会下载校验过的 Sparkle 二进制框架。
+对应原仓库 [v1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd7b7663db7f921d814bab05d9b1)。应用实现、界面绘制、事件分发、存储、自动测试和更新包校验工具均为 Rust。系统框架由 objc2 和少量 C ABI 绑定调用。保留 MIT 许可、已发布的 appcast 和旧版本发行说明。源码树不包含 Swift 源文件、SwiftPM 清单、Xcode 工程、WebView 或跨平台运行时。构建脚本使用 Bash 和苹果提供的打包工具。正式配置会下载校验过的 Sparkle 二进制框架。
 
-应用面向 macOS 26+。[v1.3.0](RELEASE-v1.3.0.md) 是继 v1.2.1（构建 6）之后的首个 Rust 发行版。构建号 7 至 13 用于本地试用，当前构建号为 14。下文用构建号区分这些试用记录。
+应用面向 macOS 26+。[v1.3.0](RELEASE-v1.3.0.md) 是继 v1.2.1（构建 6）之后的首个 Rust 发行版。构建号 7 至 13 用于本地试用，1.3.0 为构建 14。当前源码为 1.3.1（构建 15），应用图标改为戴耳机的小黄鸭，菜单栏使用跟随系统着色的鸭头图标。下文用构建号区分这些试用记录。
 
 ## 代码导航
 
@@ -26,7 +26,7 @@
 ## 面板圆角
 
 - [历史和设置窗口](../src/mac/ui.rs)关闭系统外阴影。[玻璃层与内容层](../src/mac/glass.rs)共用半径 26 点的圆角裁剪。玻璃向内收 1 点，半径减至 25 点。[描边和内高光](../src/mac/panels/style.rs)沿同一圆心绘制，搜索改变高度或切换实色后仍对齐。其他窗口保留原有阴影设置。
-- 源码构建的试用版使用 `com.pastes.app.pastes.rust.trial.1.3.0`。它沿用之前的试用数据目录。首次使用时按需为它授予辅助功能和屏幕录制权限。
+- 源码构建的试用版使用 `com.pastes.app.pastes.rust.trial.1.3.1`。它沿用之前的试用数据目录。首次使用时按需为它授予辅助功能和屏幕录制权限。
 
 ## 历史和设置面板
 
@@ -61,7 +61,7 @@
 [授权检查脚本](../scripts/check-permissions.sh)通过 LaunchServices 在指定应用包中执行只读检查，同时验证返回的绝对路径和应用标识。使用 `make permissions` 检查已构建的试用版，也可以执行以下命令。
 
 ```sh
-./scripts/check-permissions.sh 'build/Release/Pastes Rust 1.3.0.app'
+./scripts/check-permissions.sh 'build/Release/Pastes Rust 1.3.1.app'
 ./scripts/check-permissions.sh 'build/Debug/Pastes Rust Debug.app'
 ```
 
@@ -105,6 +105,7 @@
 | 构建 11 对比度 | 用浅色参考底检查普通、悬停、徽标、提示、主按钮和不透明模式的文字配色，验证面板和控件采用不同的材质。另对比纯白、灰色、彩色、深色和密集图案下的合成窗口。 |
 | 构建 12 分组面板 | 验证 30 张离屏图、四条记录和权限底栏、过滤前后搜索位置、两种行高滚动、单击粘贴及实色开关。额外用两个自建窗口分别模拟带文字的白色文档与纯白页面，开启实色后两次采集的历史面板内部像素相同。 |
 | 构建 13 面板圆角 | 检查 31 张离屏图。历史与设置快照按实际像素比例验证弧外透明度，覆盖搜索后高度恢复。另用自建窗口检查浅色、实色、深色、无结果、恢复列表五组场景。每轮比对 40 个圆角，除去 1 点抗锯齿带，弧外 18,000 个像素全部透明。含系统阴影和省略系统阴影的截取结果具有相同的透明度。 |
+| [1.3.1（构建 15）](RELEASE-v1.3.1.md) | 已验证应用图标的十种规格、菜单栏模板的着色属性和辅助功能名称。通过 53 项 Rust 测试和原生隔离自测。镜像内 164 个路径与签名构建一致。 |
 | 构建 14 版本校验 | 从源码归档构建试用版和正式配置。核对 Cargo 版本、应用显示版本、构建号、标识、架构、签名及原生自测。 |
 | [1.3.0 发行包](RELEASE-v1.3.0.md) | 从标签构建，与 1.2.1 使用同一 Apple Development 证书。从 GitHub 重新下载 DMG 与校验文件，核验 SHA-256、镜像、应用签名，以及包内 164 个路径的类型、文件内容和符号链接。 |
 
@@ -119,9 +120,9 @@ make check
 make test
 make package-dev
 make package
-./scripts/test-native.sh 'build/Release/Pastes Rust 1.3.0.app'
+./scripts/test-native.sh 'build/Release/Pastes Rust 1.3.1.app'
 ./scripts/test-native.sh build/Distribution/Pastes.app
-'build/Release/Pastes Rust 1.3.0.app/Contents/MacOS/pastes' --self-test "$(mktemp -d)"
+'build/Release/Pastes Rust 1.3.1.app/Contents/MacOS/pastes' --self-test "$(mktemp -d)"
 ```
 
 ## 仍需人工验收

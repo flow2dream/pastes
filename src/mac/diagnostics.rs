@@ -997,10 +997,17 @@ fn floating_events(a: &mut App) -> u64 {
     id
 }
 fn begin_events(a: &mut App) {
-    assert!(
-        a.hooks
-            .as_ref()
-            .is_some_and(|h| h.status.button(mt()).is_some())
+    let icon = a
+        .hooks
+        .as_ref()
+        .and_then(|h| h.status.button(mt()))
+        .and_then(|button| button.image())
+        .expect("Pastes menu bar icon");
+    assert!(icon.isTemplate());
+    assert_eq!(icon.size(), NSSize::new(18., 18.));
+    assert_eq!(
+        icon.accessibilityDescription().as_deref(),
+        Some(&*ns(a.prefs.display_name()))
     );
     a.history.render(&a.prefs, &a.snap, &a.thumbs, "");
     let win = &a.history.win;

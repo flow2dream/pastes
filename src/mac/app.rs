@@ -71,8 +71,8 @@ impl App {
         let p = Prefs::load(isolated);
         if !isolated && p.dev && !p.debug && system::other_trial_running() {
             return Err(p.l(
-                "旧版 Pastes 正在使用这份历史。请先保存编辑，右键菜单栏的锤子并退出旧版，再打开新版。",
-                "Another Pastes trial is using this history. Save your edits, quit it from the hammer menu, then open this version.",
+                "旧版 Pastes 正在使用这份历史。请先保存编辑，右键点菜单栏的 Pastes 图标并退出旧版，再打开新版。",
+                "Another Pastes trial is using this history. Save your edits, quit it from the Pastes menu bar icon, then open this version.",
             ).into());
         }
         let trace = trace::Trace::load(&p)?;

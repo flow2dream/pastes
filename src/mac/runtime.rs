@@ -192,15 +192,10 @@ impl Hooks {
         let app = NSApplication::sharedApplication(mt());
         let status = NSStatusBar::systemStatusBar().statusItemWithLength(-1.);
         if let Some(button) = status.button(mt()) {
-            let name = if prefs.dev {
-                "hammer.fill"
-            } else {
-                "doc.on.clipboard"
-            };
-            if let Some(icon) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                &ns(name),
-                Some(&ns("Pastes")),
-            ) {
+            // AppKit tints the 2x mask for the current menu bar background.
+            if let Some(icon) = board::image(include_bytes!("../../assets/DuckTemplate.png")) {
+                icon.setSize(NSSize::new(18., 18.));
+                icon.setAccessibilityDescription(Some(&ns(prefs.display_name())));
                 icon.setTemplate(true);
                 button.setImage(Some(&icon))
             } else {
