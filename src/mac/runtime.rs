@@ -137,22 +137,31 @@ define_class!(
                 .unwrap_or_else(ui::front);
             dispatch(Event::Front(pid))
         }
+        #[unsafe(method(copySelectionToPastes:userData:error:))]
+        fn copy_files(&self, pb:&NSPasteboard, _data:Option<&NSString>, error:*mut *mut NSString) {
+            Self::selection_service(pb,error,true)
+        }
         #[unsafe(method(addToCaptureShelf:userData:error:))]
         fn service(&self, pb: &NSPasteboard, _data: Option<&NSString>, error: *mut *mut NSString) {
-            let files = board::files(pb);
-            if files.is_empty() {
-                if !error.is_null() {
-                    unsafe {
-                        *error = R::autorelease_return(ns("没有可导入的文件 / No files to import"))
-                    }
-                }
-            } else {
-                dispatch(Event::Import(files, true))
-            }
+            Self::selection_service(pb,error,false)
         }
     }
 );
 impl Hub {
+    fn selection_service(pb: &NSPasteboard, error: *mut *mut NSString, copy: bool) {
+        let files = board::files(pb);
+        if files.is_empty() {
+            if !error.is_null() {
+                unsafe {
+                    *error = R::autorelease_return(ns("没有可用文件 / No files available"))
+                }
+            }
+        } else if copy {
+            dispatch(Event::CopyFiles(files))
+        } else {
+            dispatch(Event::Import(files, true))
+        }
+    }
     pub fn create() -> R<Self> {
         unsafe { msg_send![Self::alloc(mt()), init] }
     }
@@ -366,7 +375,9 @@ pub(super) fn menu_symbol(cmd: &Cmd) -> Option<&'static str> {
         Cmd::LogShow => "waveform.path.ecg",
         Cmd::MediaCopy(_) | Cmd::CopyHistory(_) | Cmd::CopyFloat => "doc.on.doc",
         Cmd::CopyPaths(_) => "link",
-        Cmd::RevealFiles(_) => "folder",
+        Cmd::RevealFiles(_) | Cmd::RevealMedia(_) => "folder",
+        Cmd::AddFilesToShelf(_) => "photo.stack",
+        Cmd::Paste(_) => "doc.on.clipboard",
         Cmd::MediaPin(_) | Cmd::PinHistory(_) => "pin",
         Cmd::Destroy | Cmd::DeleteHistory(_) | Cmd::Remove(_, Remove::One) => "trash",
         Cmd::Remove(_, Remove::Left) => "arrow.left.to.line",

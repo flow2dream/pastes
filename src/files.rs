@@ -59,6 +59,14 @@ pub struct FileRef {
     pub bytes: Option<u64>,
 }
 impl FileRef {
+    pub fn check_available(&self) -> Result<()> {
+        if !FileSelection::valid_path(&self.path)
+            || FileKind::classify(&self.path, &self.path.symlink_metadata()?)? != self.kind
+        {
+            return Err("The file type changed".into());
+        }
+        Ok(())
+    }
     pub fn name(&self) -> &str {
         self.path
             .file_name()
@@ -96,13 +104,7 @@ impl FileSelection {
     }
     /// Do this before clearing the pasteboard. Never paste a partial selection.
     pub fn check_available(&self) -> Result<()> {
-        for item in self.items() {
-            let meta = item.path.symlink_metadata()?;
-            if FileKind::classify(&item.path, &meta)? != item.kind {
-                return Err("The file type changed".into());
-            }
-        }
-        Ok(())
+        self.items().iter().try_for_each(FileRef::check_available)
     }
     /// This human-readable form is for search, explicit Copy Paths and older
     /// clients only. Never split on newlines to reconstruct a selection.

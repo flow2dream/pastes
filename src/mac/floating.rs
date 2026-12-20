@@ -120,7 +120,10 @@ impl Float {
 impl App {
     pub fn float_shelf(&mut self, key: &str) -> Result<()> {
         let item = self.item(key).ok_or("Item is not on the shelf")?;
-        let path = self.media_path(&item);
+        if item.kind == Kind::File {
+            return Err("Only images and videos can float".into());
+        }
+        let path = self.media_path(&item)?;
         if !path.symlink_metadata()?.is_file() {
             return Err("Invalid file".into());
         }

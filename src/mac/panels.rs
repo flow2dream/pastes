@@ -659,8 +659,8 @@ impl HistoryPanel {
                     p.l("剪贴板快捷键", "Clipboard shortcut")
                 } else if first_is_file {
                     p.l(
-                        "单击粘贴 · 右键可复制路径",
-                        "Click to paste · Right-click for paths",
+                        "单击仅复制 · 右键可加入图片架",
+                        "Click to copy · Right-click to add to shelf",
                     )
                 } else {
                     p.l("单击粘贴到光标处", "Click to paste at cursor")
@@ -681,7 +681,7 @@ impl HistoryPanel {
     }
 }
 
-fn file_labels(kind: FileKind) -> (&'static str, &'static str) {
+pub(super) fn file_labels(kind: FileKind) -> (&'static str, &'static str) {
     match kind {
         FileKind::Folder => ("文件夹", "Folder"),
         FileKind::Video => ("视频", "Video"),
@@ -775,9 +775,9 @@ impl FileRow {
                 return Self {
                     title: clean(items[index].name()),
                     detail: if p.en {
-                        format!("Paste all {n} items")
+                        format!("Copy all {n} items")
                     } else {
-                        format!("整组粘贴 {n} 项")
+                        format!("整组复制 {n} 项")
                     },
                     symbol: "doc.on.doc",
                     color: BLUE,
@@ -803,6 +803,15 @@ impl FileRow {
                 color: BLUE,
             }
         }
+    }
+}
+pub(super) fn history_action(entry: &pastes::history::Summary) -> Cmd {
+    // A synthetic Cmd+V into the source Finder window creates a duplicate.
+    // File rows only copy unless the user explicitly asks to paste.
+    if entry.files.is_some() {
+        Cmd::CopyHistory(entry.id.clone())
+    } else {
+        Cmd::Paste(entry.id.clone())
     }
 }
 struct RecordRows<'a> {
@@ -883,9 +892,9 @@ impl RecordRows<'_> {
             let tip = if let Some(files) = &entry.files {
                 let paths = entry.content.chars().take(620).collect::<String>();
                 let action = if files.items().len() > 1 {
-                    p.l("粘贴全部项目", "Paste all items")
+                    p.l("复制全部项目到剪贴板", "Copy all items to clipboard")
                 } else {
-                    p.l("粘贴项目", "Paste item")
+                    p.l("复制项目到剪贴板", "Copy item to clipboard")
                 };
                 format!("{action} · {kind}\n{paths}")
             } else {
@@ -896,7 +905,7 @@ impl RecordRows<'_> {
                 };
                 format!("{} · {tip}", p.l("粘贴到原输入框", "Paste at cursor"))
             };
-            s.hit(hit, Cmd::Paste(entry.id.clone()), tip);
+            s.hit(hit, history_action(entry), tip);
         }
         let badge = rect(row.x + 9., row.center().y - 19., 38., 38.);
         if entry.image

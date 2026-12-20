@@ -8,6 +8,8 @@ const SOLID_PANELS: &str = "solidPanels";
 pub const ENABLED: &str = "captureShelfEnabled";
 pub const WATCH: &str = "captureWatchScreenshots";
 pub const COPIED: &str = "captureCopiedImages";
+pub const VIDEOS: &str = "captureCopiedVideos";
+pub const FILES: &str = "captureCopiedFiles";
 pub const HIDE: &str = "captureHideImagesInHistory";
 pub const ADAPT: &str = "captureAdaptiveRetention";
 pub const PRODUCTION: &str = "com.pastes.app.pastes";
@@ -57,6 +59,8 @@ pub struct Prefs {
     pub enabled: bool,
     pub watch: bool,
     pub copied: bool,
+    pub videos: bool,
+    pub files: bool,
     pub hide: bool,
     pub adaptive: bool,
     pub bindings: [Binding; 3],
@@ -101,6 +105,8 @@ impl Prefs {
             enabled: flag(ENABLED, false),
             watch: flag(WATCH, false),
             copied: flag(COPIED, true),
+            videos: flag(VIDEOS, false),
+            files: flag(FILES, false),
             hide: flag(HIDE, true),
             adaptive: flag(ADAPT, false),
         }
@@ -123,6 +129,8 @@ impl Prefs {
             (ENABLED, self.enabled),
             (WATCH, self.watch),
             (COPIED, self.copied),
+            (VIDEOS, self.videos),
+            (FILES, self.files),
             (HIDE, self.hide),
             (ADAPT, self.adaptive),
         ] {
@@ -132,6 +140,14 @@ impl Prefs {
             d.setInteger_forKey(b.code as isize, &ns(&format!("{}_keyCode", PREFIX[i])));
             d.setInteger_forKey(b.mods as isize, &ns(&format!("{}_modifiers", PREFIX[i])));
         }
+    }
+    pub fn collect_file(&self, kind: FileKind) -> bool {
+        self.enabled
+            && match kind {
+                FileKind::Video => self.videos,
+                // Multiple Finder images are a file group. Never turn the group into bitmaps.
+                _ => self.files,
+            }
     }
     pub fn limit(&self, width: f64) -> Limit {
         Limit {
@@ -215,7 +231,8 @@ pub fn input(p: &Prefs, title: &str, initial: &str, level: NSWindowLevel) -> Opt
 pub fn choose_files() -> Vec<PathBuf> {
     ui::activate();
     let panel = NSOpenPanel::openPanel(mt());
-    panel.setCanChooseDirectories(false);
+    panel.setCanChooseDirectories(true);
+    panel.setCanChooseFiles(true);
     panel.setAllowsMultipleSelection(true);
     panel.setCanChooseFiles(true);
     if panel.runModal() != 1 {

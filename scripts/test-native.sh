@@ -26,6 +26,9 @@ case "$id" in
     *) echo 'Unexpected bundle identifier' >&2; exit 1 ;;
 esac
 test "$(/usr/bin/plutil -extract NSServices.0.NSMessage raw "$plist")" = addToCaptureShelf
+test "$(/usr/bin/plutil -extract NSServices.1.NSMessage raw "$plist")" = copySelectionToPastes
+test "$(/usr/bin/plutil -extract NSServices.1.NSPortName raw "$plist")" = "$(/usr/bin/plutil -extract CFBundleDisplayName raw "$plist")"
+/usr/bin/plutil -lint "$app/Contents/Resources/zh-Hans.lproj/ServicesMenu.strings" "$app/Contents/Resources/en.lproj/ServicesMenu.strings"
 test "$(/usr/bin/plutil -extract LSUIElement raw "$plist")" = true
 test -s "$app/Contents/Resources/AppIcon.icns"
 test -s "$app/Contents/Resources/DEPENDENCY_LICENSES.txt"
@@ -49,7 +52,7 @@ test ! -e "$PASTES_DEBUG_DATA_DIRECTORY"
 for preview in history history-four history-restored history-permission history-empty history-solid history-scrolled history-files history-files-search dark search search-empty \
         settings settings-en settings-small settings-allowed settings-contrast settings-shelf settings-about settings-keys \
         settings-recording about-en shortcuts zoom-log \
-        shelf shelf-empty shelf-drop shelf-mixed shelf-editor screenshot screenshot-start \
+        shelf shelf-empty shelf-drop shelf-mixed shelf-files shelf-sources shelf-sources-en shelf-editor screenshot screenshot-start \
         annotation-editor annotation-saving annotated floating floating-editor movie movie-floating; do
     test -s "$work/previews/$preview.png"
 done

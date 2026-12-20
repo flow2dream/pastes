@@ -40,7 +40,6 @@ const NAV_BOTTOM: f64 = 108.;
 const TOP: f64 = NAV_BOTTOM + 9.;
 const BOTTOM: f64 = 16.;
 const GROUP: f64 = 34.;
-const ROW_HEIGHT: f64 = 44.;
 struct Layout<'a> {
     s: &'a mut Scene,
     palette: Palette,
@@ -305,7 +304,7 @@ impl Layout<'_> {
         let colors = match cmd {
             Cmd::Language | Cmd::Toggle(system::WATCH) | Cmd::Record(1) | Cmd::AutoUpdate => t.mint,
             Cmd::Toggle(system::COPIED) | Cmd::Login | Cmd::Record(2) | Cmd::SetShelf => t.gold,
-            Cmd::Toggle(system::HIDE) | Cmd::Project => draw::INDIGO,
+            Cmd::Toggle(system::HIDE | system::VIDEOS) | Cmd::Project => draw::INDIGO,
             _ => t.accent,
         };
         let d = if group.height > 50. { 34. } else { 30. };
@@ -418,8 +417,11 @@ impl Layout<'_> {
     fn shelf(&mut self) {
         use Accessory::*;
         let p = self.p;
-        self.heading(p.l("图片来源", "Capture sources"));
-        let media = self.group(4, ROW_HEIGHT);
+        self.heading(p.l(
+            "收集来源 · 视频和文件只引用原件",
+            "Sources · Videos and files link to originals",
+        ));
+        let media = self.group(6, 37.);
         for (i, (symbol, name, key, on)) in [
             (
                 "rectangle.topthird.inset.filled",
@@ -432,6 +434,18 @@ impl Layout<'_> {
                 p.l("收集复制的图片", "Collect copied images"),
                 system::COPIED,
                 p.copied,
+            ),
+            (
+                "film",
+                p.l("收集复制的视频", "Collect copied videos"),
+                system::VIDEOS,
+                p.videos,
+            ),
+            (
+                "folder.fill",
+                p.l("收集复制的文件和文件夹", "Collect copied files and folders"),
+                system::FILES,
+                p.files,
             ),
             (
                 "eye.slash",
@@ -451,8 +465,7 @@ impl Layout<'_> {
         {
             self.row(media, i, symbol, name, Cmd::Toggle(key), Switch(on));
         }
-        self.heading(p.l("保留数量", "Shelf capacity"));
-        let limits = self.group(2, ROW_HEIGHT);
+        let limits = self.group(2, 38.);
         self.row(
             limits,
             0,

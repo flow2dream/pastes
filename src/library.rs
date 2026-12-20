@@ -1,9 +1,13 @@
 //! File-backed media and display-order rules. Modelled after Pastes/Tendedero (MIT).
-use crate::{Result, atomic_write, cocoa_now, ensure_private_folder, id};
+use crate::{
+    Result, atomic_write, cocoa_now, ensure_private_folder,
+    files::{FileKind, FileRef},
+    id,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -14,11 +18,20 @@ use std::{
 pub enum Kind {
     Image,
     Movie,
+    File,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: String,
+    // Owned media has a real filename. A reference reserves an inert basename
+    // in the manifest only. It is never created, exported, or unlinked.
     pub filename: String,
+    #[serde(
+        rename = "fileReference",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source: Option<FileRef>,
     pub title: String,
     pub kind: Kind,
     pub created: f64,
@@ -33,7 +46,21 @@ pub struct Item {
     pub extensions: std::collections::BTreeMap<String, serde_json::Value>,
 }
 impl Item {
+    pub fn path(&self, dir: &Path) -> Result<PathBuf> {
+        if let Some(file) = &self.source {
+            file.check_available()?;
+            return Ok(file.path.clone());
+        }
+        let path = dir.join(&self.filename);
+        if !path.symlink_metadata()?.is_file() {
+            return Err("Missing or invalid media file".into());
+        }
+        Ok(path)
+    }
     pub fn export_name(&self) -> String {
+        if let Some(file) = &self.source {
+            return file.name().to_owned();
+        }
         let base = Path::new(&self.title)
             .file_stem()
             .and_then(|s| s.to_str())
@@ -71,10 +98,30 @@ pub enum Target {
 pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
+fn reference_kind(file: &FileRef) -> Kind {
+    if file.kind == FileKind::Video {
+        Kind::Movie
+    } else {
+        Kind::File
+    }
+}
 fn validate(items: &[Item]) -> Result<()> {
     let mut seen = HashSet::new();
     let mut files = HashSet::new();
+    let mut sources = HashSet::new();
     for x in items {
+        if let Some(file) = &x.source {
+            if !crate::files::FileSelection::valid_path(&file.path)
+                || !sources.insert(&file.path)
+                || x.filename != format!("{}.reference", x.id)
+                || x.kind != reference_kind(file)
+                || x.history.is_some()
+            {
+                return Err("Invalid shelf reference".into());
+            }
+        } else if x.kind == Kind::File || x.filename.ends_with(".reference") {
+            return Err("Missing shelf reference".into());
+        }
         if !x.created.is_finite()
             || !seen.insert(uuid::Uuid::try_parse(&x.id)?)
             || x.filename.is_empty()
@@ -154,7 +201,11 @@ impl Purge {
             if !state.before.iter().filter(|x| !x.hidden).eq(current.iter()) {
                 return Err("The media manifest changed during purge recovery".into());
             }
-            for i in state.before.iter().filter(|i| i.hidden) {
+            for i in state
+                .before
+                .iter()
+                .filter(|i| i.hidden && i.source.is_none())
+            {
                 let file = dir.join(&i.filename);
                 if regular(&file)? {
                     fs::remove_file(file)?;
@@ -265,11 +316,65 @@ impl Library {
             .ok_or_else(|| "Unknown media item".into())
     }
     pub fn path(&self, key: &str) -> Result<PathBuf> {
-        let p = self.dir.join(&self.get(key)?.filename);
-        if !p.symlink_metadata()?.is_file() {
-            return Err("Missing or invalid media file".into());
+        self.get(key)?.path(&self.dir)
+    }
+    /// One card per original path, one manifest commit for the entire selection.
+    /// Only metadata is accessed, even for a folder or a very large movie.
+    pub fn link_files<'a>(
+        &mut self,
+        files: impl IntoIterator<Item = &'a FileRef>,
+        pin: bool,
+    ) -> Result<Option<String>> {
+        let mut files = files.into_iter().peekable();
+        if files.peek().is_none() {
+            return Ok(None);
         }
-        Ok(p)
+        self.writable()?;
+        let mut entries = self.entries.clone();
+        let mut positions: HashMap<_, _> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(n, i)| i.source.as_ref().map(|file| (file.path.clone(), n)))
+            .collect();
+        let now = cocoa_now();
+        let mut last = None;
+        for (offset, file) in files.enumerate() {
+            file.check_available()?;
+            let created = now + offset as f64 * 1e-6;
+            let kind = reference_kind(file);
+            // A fresh thumbnail key also invalidates a cached frame after a re-copy.
+            let cache = format!("ref-{}", id());
+            let key = if let Some(&n) = positions.get(&file.path) {
+                let entry = &mut entries[n];
+                entry.hidden = false;
+                entry.pinned |= pin;
+                entry.created = created;
+                entry.digest = cache;
+                entry.kind = kind;
+                entry.source = Some(file.clone());
+                entry.id.clone()
+            } else {
+                let key = id();
+                positions.insert(file.path.clone(), entries.len());
+                entries.push(Item {
+                    id: key.clone(),
+                    filename: format!("{key}.reference"),
+                    source: Some(file.clone()),
+                    title: file.name().to_owned(),
+                    kind,
+                    created,
+                    digest: cache,
+                    pinned: pin,
+                    hidden: false,
+                    history: None,
+                    extensions: Default::default(),
+                });
+                key
+            };
+            last = Some(key);
+        }
+        self.commit(entries)?;
+        Ok(last)
     }
     pub fn visible(&self) -> Vec<Item> {
         let mut v: Vec<_> = self
@@ -423,7 +528,9 @@ impl Library {
             if self.held.contains(&item.id) {
                 return Err("A hidden item is still in use".into());
             }
-            regular(&self.dir.join(&item.filename))?;
+            if item.source.is_none() {
+                regular(&self.dir.join(&item.filename))?;
+            }
         }
         if keep.len() == self.entries.len() {
             return Ok(());
@@ -500,6 +607,7 @@ impl Library {
                     v.push(Item {
                         id: key.clone(),
                         filename: format!("{key}.png"),
+                        source: None,
                         title: title.into(),
                         kind: Kind::Image,
                         created: cocoa_now(),
@@ -573,7 +681,9 @@ impl Library {
         let _ = fs::remove_file(self.journal());
         Ok(())
     }
-    pub fn import_movie(&mut self, source: &Path, pin: bool) -> Result<String> {
+    /// Retain the output of our own video editor before the temporary file is
+    /// removed. User-supplied movies go through link_files instead.
+    pub fn store_rendered_movie(&mut self, source: &Path, pin: bool) -> Result<String> {
         self.writable()?;
         let before = source.symlink_metadata()?;
         if !before.is_file() {
@@ -608,7 +718,10 @@ impl Library {
         let digest = format!("{:x}", hash.finalize());
         let mut v = self.entries.clone();
         if let Some(i) = v.iter_mut().find(|i| {
-            i.kind == Kind::Movie && i.digest == digest && self.dir.join(&i.filename).is_file()
+            i.kind == Kind::Movie
+                && i.source.is_none()
+                && i.digest == digest
+                && self.dir.join(&i.filename).is_file()
         }) {
             fs::remove_file(&path)?;
             i.created = cocoa_now();
@@ -621,6 +734,7 @@ impl Library {
         v.push(Item {
             id: key.clone(),
             filename,
+            source: None,
             title: source
                 .file_name()
                 .unwrap_or_default()

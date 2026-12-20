@@ -242,9 +242,9 @@ fn check_file_history(dir: &Path) -> Result<()> {
         h.render_with_theme(&p, &snap, &thumbs, "", Theme::new(true, false, false));
         let key = &snap.history[index].id;
         assert_eq!(h.first.as_ref(), Some(key));
-        check_action(&h.win, &Cmd::Paste(key.clone()));
+        check_action(&h.win, &Cmd::CopyHistory(key.clone()));
     }
-    check_action(&h.win, &Cmd::Paste("finder-3".into()));
+    check_action(&h.win, &Cmd::CopyHistory("finder-3".into()));
     h.win.snapshot(&dir.join("history-files-search.png"))?;
     println!("Finder history: filename, secondary selection, extension and type search passed");
     Ok(())
@@ -258,6 +258,9 @@ fn check_controls(dir: &Path) -> Result<()> {
         Cmd::Settings,
         Cmd::Quit,
         Cmd::LogShow,
+        Cmd::Paste(String::new()),
+        Cmd::AddFilesToShelf(String::new()),
+        Cmd::RevealMedia(String::new()),
         Cmd::CopyPaths(String::new()),
         Cmd::RevealFiles(String::new()),
         Cmd::CopyFloat,
@@ -384,6 +387,8 @@ fn check_controls(dir: &Path) -> Result<()> {
                 system::ENABLED,
                 system::HIDE,
                 system::COPIED,
+                system::VIDEOS,
+                system::FILES,
                 system::ADAPT,
                 system::WATCH,
             ]
@@ -887,7 +892,7 @@ pub fn app(dir: &Path) -> Result<()> {
     a.float_command(f, Cmd::Return)?;
     drain(&mut a)?;
     assert_eq!(a.snap.shelf[0].id, k);
-    assert_eq!(std::fs::read(a.media_path(&a.snap.shelf[0]))?, expected);
+    assert_eq!(std::fs::read(a.media_path(&a.snap.shelf[0])?)?, expected);
     assert_eq!(a.board.raw.changeCount(), before);
     a.shelf_command(Cmd::MediaCopy(k.clone()))?;
     drain(&mut a)?;
@@ -992,7 +997,7 @@ pub fn app(dir: &Path) -> Result<()> {
     assert_eq!(a.snap.shelf.len(), 6);
     // Saving an edited copy from a shelf item writes both an independent file and a new item.
     let old = a.snap.shelf[0].clone();
-    let from = a.media_path(&old);
+    let from = a.media_path(&old)?;
     let original_bytes = std::fs::read(&from)?;
     a.shelf_command(Cmd::Edit(old.id.clone()))?;
     let n = *a.editors.keys().next().unwrap();
@@ -1044,12 +1049,22 @@ pub fn app(dir: &Path) -> Result<()> {
         .iter()
         .find(|m| m.kind == pastes::library::Kind::Movie)
         .unwrap();
-    let file = a.media_path(media);
+    let file = a.media_path(media)?;
     a.shelf_command(Cmd::MediaCopy(media.id.clone()))?;
     drain(&mut a)?;
-    assert_eq!(board::files(&a.board.raw), [file]);
+    assert_eq!(board::files(&a.board.raw), std::slice::from_ref(&file));
     assert!(a.board.poll().is_none());
-    assert_eq!(a.snap.history.len(), count);
+    assert_eq!(a.snap.history.len(), count + 1);
+    assert_eq!(
+        a.snap.history[0].files.as_ref().unwrap().items()[0].path,
+        file
+    );
+    assert!(
+        a.snap
+            .shelf
+            .iter()
+            .any(|i| i.source.as_ref().is_some_and(|s| s.path == original))
+    );
     a.open_movie(&original, false)?;
     a.open_movie(&original, true)?;
     assert_eq!(a.movies.len(), 2);
@@ -1061,7 +1076,8 @@ pub fn app(dir: &Path) -> Result<()> {
     std::fs::write(&invalid, b"Not a movie")?;
     assert!(!movie::playable(&invalid));
     println!("AVFoundation thumbnail, duplicate import, one-second trim and AVKit players passed");
-    check_file_click(&mut a, &root.0, &original)
+    check_file_click(&mut a, &root.0, &original)?;
+    check_reference_shelf(&root.0, dir)
 }
 /// A file-capable receiver in the same process replaces Finder here. It reads
 /// only URLs from the named board. The initial clipboard came from a URL array.
@@ -1109,7 +1125,7 @@ fn check_file_click(a: &mut App, root: &Path, movie: &Path) -> Result<()> {
     a.test_input = Some(input.clone());
     let own = std::process::id() as i32;
     a.focus.observe(own + 1, own);
-    let point = check_action(&a.history.win, &Cmd::Paste(key.clone())).center();
+    let point = check_action(&a.history.win, &Cmd::CopyHistory(key.clone())).center();
     for (kind, ty) in [
         (Mouse::Down, NSEventType::LeftMouseDown),
         (Mouse::Up, NSEventType::LeftMouseUp),
@@ -1117,6 +1133,19 @@ fn check_file_click(a: &mut App, root: &Path, movie: &Path) -> Result<()> {
         let event = mouse_event(&a.history.win, ty, point);
         a.event(Event::Mouse(Id::History, kind, point, event))?;
     }
+    drain(a)?;
+    std::thread::sleep(Duration::from_millis(40));
+    a.tick();
+    assert_eq!(input.string().to_string(), "", "File click sent Cmd+V");
+    assert_eq!(board::files(&a.board.raw), paths);
+    a.event(Event::Key(Id::History, Binding { code: 36, mods: 0 }))?;
+    drain(a)?;
+    std::thread::sleep(Duration::from_millis(40));
+    a.tick();
+    assert_eq!(input.string().to_string(), "", "File Return sent Cmd+V");
+    assert_eq!(board::files(&a.board.raw), paths);
+    // Explicit paste is still available through the file's context menu.
+    a.command(Id::History, Cmd::Paste(key.clone()))?;
     drain(a)?;
     std::thread::sleep(Duration::from_millis(40));
     a.tick();
@@ -1136,7 +1165,158 @@ fn check_file_click(a: &mut App, root: &Path, movie: &Path) -> Result<()> {
     drain(a)?;
     assert!(dir.is_dir() && movie.is_file());
     println!(
-        "File history: observed selection, copied paths, single click to local file receiver, missing source and deletion passed"
+        "File history: observed selection, copied paths, copy-only click and Return, explicit local paste, missing source and deletion passed"
+    );
+    Ok(())
+}
+
+/// Exercise ordinary changes and the per-kind switches without using Finder or
+/// the general pasteboard. Keep the originals in their own scratch directory.
+fn check_reference_shelf(root: &Path, dir: &Path) -> Result<()> {
+    let mut a = App::start(
+        runtime::Hub::create(),
+        true,
+        Some(root.join("reference-check")),
+    )?;
+    let folder = root.join("原文件");
+    std::fs::create_dir(&folder)?;
+    let folder = folder.canonicalize()?;
+    let paths =
+        ["旅行素材", "海边.mov", "分镜.pdf", "旁白.m4a", "项目.zip"].map(|name| folder.join(name));
+    std::fs::create_dir(&paths[0])?;
+    std::fs::write(paths[0].join("原件.txt"), b"Keep this file")?;
+    std::fs::write(&paths[1], include_bytes!("../../tests/fixtures/fade.mov"))?;
+    for path in &paths[2..] {
+        std::fs::write(path, b"test")?;
+    }
+    let files = FileSelection::capture(paths.to_vec())?;
+    assert!(!a.prefs.videos && !a.prefs.files && !a.prefs.enabled);
+    let copy = |a: &mut App| -> Result<()> {
+        let urls = board::urls(&files);
+        let writers = urls
+            .iter()
+            .map(|u| ProtocolObject::from_ref(&**u))
+            .collect::<Vec<_>>();
+        a.board.raw.clearContents();
+        assert!(a.board.raw.writeObjects(&NSArray::from_slice(&writers)));
+        let generation = a.board.raw.changeCount();
+        a.poll();
+        drain(a)?;
+        assert_eq!(
+            a.board.raw.changeCount(),
+            generation,
+            "Listener must not rewrite the clipboard"
+        );
+        assert_eq!(a.snap.history[0].files.as_ref(), Some(&files));
+        Ok(())
+    };
+    copy(&mut a)?;
+    assert!(a.snap.shelf.is_empty());
+    a.command(Id::Settings, Cmd::Toggle(system::VIDEOS))?;
+    assert!(a.prefs.enabled);
+    copy(&mut a)?;
+    assert_eq!(a.snap.shelf.len(), 1);
+    assert_eq!(a.media_path(&a.snap.shelf[0])?, paths[1]);
+    let video = a.snap.shelf[0].id.clone();
+    a.shelf_command(Cmd::Remove(video, Remove::One))?;
+    drain(&mut a)?;
+    a.command(Id::Settings, Cmd::Toggle(system::VIDEOS))?;
+    a.command(Id::Settings, Cmd::Toggle(system::FILES))?;
+    copy(&mut a)?;
+    assert_eq!(a.snap.shelf.len(), 4);
+    assert!(
+        a.snap
+            .shelf
+            .iter()
+            .all(|i| i.kind == pastes::library::Kind::File)
+    );
+    a.command(Id::Settings, Cmd::Toggle(system::FILES))?;
+    a.command(Id::Settings, Cmd::Toggle(system::ENABLED))?;
+    let key = a.snap.history[0].id.clone();
+    let generation = a.board.raw.changeCount();
+    for _ in 0..2 {
+        a.command(Id::History, Cmd::AddFilesToShelf(key.clone()))?;
+        drain(&mut a)?;
+        assert!(a.prefs.enabled && !a.prefs.files && !a.prefs.videos);
+        assert_eq!(a.snap.shelf.len(), 5);
+        assert_eq!(a.board.raw.changeCount(), generation);
+    }
+    assert_eq!(a.snap.history.len(), 1);
+    assert_eq!(a.shelf.win.view.drag_mask(), NSDragOperation::Copy);
+    a.shelf.position(rect(0., 0., 950., 900.));
+    a.render_shelf();
+    drain(&mut a)?;
+    a.render_shelf();
+    a.shelf.win.snapshot(&dir.join("shelf-files.png"))?;
+    let mut example = a.prefs.clone();
+    example.videos = true;
+    example.files = true;
+    a.settings.select(panels::Page::Shelf);
+    for (language, image) in [(false, "shelf-sources"), (true, "shelf-sources-en")] {
+        example.en = language;
+        a.settings
+            .render_with_theme(&example, None, "", Theme::new(language, false, false));
+        check_action(&a.settings.win, &Cmd::Toggle(system::VIDEOS));
+        check_action(&a.settings.win, &Cmd::Toggle(system::FILES));
+        a.settings.win.snapshot(&dir.join(format!("{image}.png")))?;
+    }
+    for item in a.snap.shelf.clone() {
+        let path = a.media_path(&item)?;
+        assert!(paths.contains(&path));
+        assert!(
+            !a.folder
+                .join("CaptureLibrary")
+                .join(&item.filename)
+                .exists()
+        );
+        check_action(&a.shelf.win, &Cmd::Media(item.id.clone()));
+        if item.source.as_ref().unwrap().kind == FileKind::Folder {
+            a.shelf.focus = Some(item.id);
+            a.event(Event::Key(Id::Shelf, Binding { code: 8, mods: CMD }))?;
+        } else {
+            a.command(Id::Shelf, Cmd::MediaCopy(item.id))?;
+        }
+        drain(&mut a)?;
+        assert_eq!(board::files(&a.board.raw), std::slice::from_ref(&path));
+        assert!(a.board.poll().is_none());
+        assert_eq!(
+            a.snap.history[0].files.as_ref().unwrap().items()[0].path,
+            path
+        );
+    }
+    assert_eq!(a.snap.history.len(), 6);
+    let before = a.board.raw.changeCount();
+    a.import_files(paths.to_vec(), true);
+    drain(&mut a)?;
+    assert!(a.snap.shelf.iter().all(|i| i.pinned));
+    assert_eq!(a.snap.shelf.len(), paths.len());
+    assert_eq!(
+        a.board.raw.changeCount(),
+        before,
+        "Add to shelf must not write to the clipboard"
+    );
+    let moved = folder.join("移走.mov");
+    let key = a
+        .snap
+        .shelf
+        .iter()
+        .find(|i| i.kind == pastes::library::Kind::Movie)
+        .unwrap()
+        .id
+        .clone();
+    std::fs::rename(&paths[1], &moved)?;
+    let g = a.board.write(&Payload::Text("Keep".into(), None))?;
+    a.command(Id::Shelf, Cmd::MediaCopy(key))?;
+    drain(&mut a)?;
+    assert_eq!(a.board.raw.changeCount(), g);
+    assert_eq!(
+        std::fs::read_dir(a.folder.join("CaptureLibrary"))?.count(),
+        1
+    );
+    assert_eq!(std::fs::read_dir(&folder)?.count(), 5);
+    assert_eq!(std::fs::read(paths[0].join("原件.txt"))?, b"Keep this file");
+    println!(
+        "Shelf reference switches, manual linking, mixed selection, original URLs, missing file and no duplicate passed"
     );
     Ok(())
 }
@@ -1285,7 +1465,8 @@ fn verify_sample(a: &mut App, sample: &'static str) {
         assert!(a.snap.shelf[0].pinned);
         assert_eq!(a.snap.history.len(), 2);
         println!("Finder service callback, duplicate import and pinned media passed");
-        check_history_paste(a, sample);
+        test_copy_service(a).unwrap();
+        a.after(160, move |a| verify_copy_service(a, sample));
     } else {
         a.after(80, move |a| verify_sample(a, sample))
     }
@@ -1399,6 +1580,48 @@ fn check_history_paste(a: &mut App, sample: &'static str) {
             });
         });
     });
+}
+fn test_copy_service(a: &App) -> Result<()> {
+    let base = a.folder.canonicalize()?;
+    let folder = base.join("Service folder");
+    let movie = base.join("Service video.mov");
+    std::fs::create_dir(&folder)?;
+    std::fs::write(&movie, include_bytes!("../../tests/fixtures/fade.mov"))?;
+    let pb = board::Board::new(true);
+    let selection = FileSelection::capture(vec![folder, movie])?;
+    let urls = board::urls(&selection);
+    let writers = urls
+        .iter()
+        .map(|u| ProtocolObject::from_ref(&**u))
+        .collect::<Vec<_>>();
+    pb.raw.clearContents();
+    assert!(pb.raw.writeObjects(&NSArray::from_slice(&writers)));
+    unsafe {
+        let mut error: *mut NSString = std::ptr::null_mut();
+        let _: () = msg_send![&*a.hub,copySelectionToPastes:&*pb.raw,userData:None::<&NSString>,error:&raw mut error];
+        assert!(error.is_null());
+    }
+    Ok(())
+}
+fn verify_copy_service(a: &mut App, sample: &'static str) {
+    if a.pending != 0 {
+        a.after(50, move |a| verify_copy_service(a, sample));
+        return;
+    }
+    let base = a.folder.canonicalize().unwrap();
+    let paths = [base.join("Service folder"), base.join("Service video.mov")];
+    assert_eq!(board::files(&a.board.raw), paths);
+    assert!(a.board.poll().is_none());
+    assert_eq!(a.snap.history.len(), 3);
+    assert_eq!(
+        a.snap.history[0].files.as_ref().unwrap(),
+        &FileSelection::capture(paths.to_vec()).unwrap()
+    );
+    assert_eq!(a.snap.shelf.len(), 1);
+    println!(
+        "Copy-to-clipboard service preserved the folder and movie URLs as one selection, without shelf import"
+    );
+    check_history_paste(a, sample);
 }
 fn test_services(a: &App) -> Result<()> {
     let file = a.folder.join("Service.png");

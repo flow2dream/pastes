@@ -2,13 +2,13 @@
 
 [中文说明](README_CN.md) · [Implementation and verification](docs/RUST.md) · [1.5.0 changes](docs/RELEASE-v1.5.0.md) · [Downloads](https://github.com/flow2dream/pastes/releases/latest)
 
-Pastes keeps searchable clipboard history for text, images, files, folders and videos in the macOS menu bar. Hang copied images and imported videos at the top of a display, annotate a screenshot or pull down a reference image that floats above your work.
+Pastes keeps searchable clipboard history for text, images, files, folders and videos in the macOS menu bar. Keep images, videos and links to files or folders at the top of a display, annotate a screenshot or pull down a reference image that floats above your work.
 
 The Rust rewrite is based on [Pastes 1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd7b7663db7f921d814bab05d9b1). It uses Rust 2024, native AppKit panels, ScreenCaptureKit, AVFoundation, AVKit and system SQLite.
 
 **[Download the stable release, Pastes 1.5.0 (build 17)](https://github.com/flow2dream/pastes/releases/download/v1.5.0/Pastes-1.5.0-arm64.dmg)** · Apple Silicon · macOS 26.0 or later · [SHA256SUMS](https://github.com/flow2dream/pastes/releases/download/v1.5.0/SHA256SUMS)
 
-**Pastes 1.5.0** adds Finder selections to the duck-themed history panel. A group stays in order even when you search for one of its members. The screenshots below use sample files in the trial build.
+**Source and trial version 1.6.0 (build 19)** adds optional shelf collection for videos, files and folders. Clicking a file row copies the selection to the clipboard. Text and images still paste at the cursor. The screenshots use sample data in the trial. The published 1.5.0 release still pastes files on click.
 
 <img src="docs/images/pastes-files.png" width="400" alt="Files, folders, video, PDF, audio, archive and a grouped selection" />
 
@@ -30,14 +30,14 @@ To **upgrade to 1.5.0**, download the DMG from [GitHub Releases](https://github.
 
 ### Production and trial builds
 
-Following the [build instructions](#build-and-test) with `make run` opens **Pastes Rust 1.5.1.app**, a separate trial build. The table lists the default shortcuts and identifiers for each build.
+Following the [build instructions](#build-and-test) with `make run` opens **Pastes Rust 1.6.0.app**, a separate trial build. The table lists the default shortcuts and identifiers for each build.
 
 | Action | Pastes Rust trial | Pastes production |
 | --- | --- | --- |
 | History | ⌘⌥⇧V | ⌘⇧V |
 | Shelf | ⌃⌥⇧T | ⌃⌥T |
 | Screenshot | ⌃⌥⇧S | ⌃⌥S |
-| Bundle ID | `com.pastes.app.pastes.rust.trial.1.5.1` | `com.pastes.app.pastes` |
+| Bundle ID | `com.pastes.app.pastes.rust.trial.1.6.0` | `com.pastes.app.pastes` |
 | Preferences | `com.pastes.app.pastes.rust` | `com.pastes.app.pastes` |
 | Data directory | `com.pastes.app.pastes.dev` | `com.pastes.app.pastes` |
 | Software updates | Disabled | Sparkle 2.10.1 |
@@ -46,7 +46,7 @@ Both apps use the system clipboard. Their histories, media, preferences and perm
 
 ### Enable one-click paste
 
-Click **Enable auto-paste** at the bottom of history, then allow **Pastes** (or **Pastes Rust 1.5.1** for the trial) under Privacy & Security → Accessibility. If macOS asks, quit and reopen this version. Right-click the Pastes menu bar icon and open Settings → General. Auto-paste and Screen capture show their respective permissions. Show in Finder locates the running build. Screen Recording is a separate permission used for screenshots. Each versioned trial has its own privacy entry and keeps the earlier trial’s data and preferences. Rebuilding an ad hoc signed app may invalidate its grants.
+Click **Enable auto-paste** at the bottom of history, then allow **Pastes** (or **Pastes Rust 1.6.0** for the trial) under Privacy & Security → Accessibility. If macOS asks, quit and reopen this version. Right-click the Pastes menu bar icon and open Settings → General. Auto-paste and Screen capture show their respective permissions. Show in Finder locates the running build. Screen Recording is a separate permission used for screenshots. Each versioned trial has its own privacy entry and keeps the earlier trial’s data and preferences. Rebuilding an ad hoc signed app may invalidate its grants.
 
 The debug app is named **Pastes Rust Debug**. Its bundle identifier, preferences and data directory use `com.pastes.app.pastes.rust.debug`.
 
@@ -54,15 +54,17 @@ The debug app is named **Pastes Rust Debug**. Its bundle identifier, preferences
 
 ### Clipboard history
 
-Place the cursor in the destination, click the Pastes menu bar icon, then click a history row to paste at the cursor or replace the selection. Click the search field or use ⌘⇧V (⌘⌥⇧V in the trial) to start typing a query. Return pastes the first match. Right-click and choose Copy to leave the destination unchanged. The context menu also offers pin and delete. Use the panel pin to keep the window open. Clearing history removes only unpinned records. The default history limit of 20 includes pinned records. Pins survive trimming. Set the limit to zero for unlimited history.
+Place the cursor in the destination, click the Pastes menu bar icon, then click a text or image row to paste at the cursor or replace the selection. Click the search field or use ⌘⇧V (⌘⌥⇧V in the trial) to start typing a query. Return performs the first match’s default action. Right-click and choose Copy to leave the destination unchanged. The context menu also offers pin and delete. Use the panel pin to keep the window open. Clearing history removes only unpinned records. The default history limit of 20 includes pinned records. Pins survive trimming. Set the limit to zero for unlimited history.
 
 Plain text, RTF, clipboard pixels and Finder image files are supported. File URLs take precedence over thumbnail previews. If Accessibility access is missing, history offers an enable button and still copies the item. Switching apps, clicking elsewhere or changing the clipboard cancels a pending paste.
 
 ### Files and folders
 
-1. Select files, folders, videos, audio, archives or a mix in Finder and press ⌘C.
-2. Focus a destination folder or an app that accepts file attachments. Open Pastes and search by filename, extension, path or type such as “Video” or “Folder”.
-3. Click to paste the entire selection in its original order. A matching member can appear as the title of a group. The count below it indicates how many items will be pasted. Right-click for Copy, Copy Path or Copy All Paths, and Show in Finder.
+1. Select files, folders, videos or a mix in Finder and choose **Copy** (⌘C). **Duplicate** creates a separate item in place and leaves the clipboard untouched. In Simplified Chinese, these commands are 拷贝 and 复制 respectively.
+2. Search Pastes by name, extension, path or type. Click a file row or press Return on the first result to copy the entire selection in order, even if only one file matched the search.
+3. Press ⌘V at the destination, or right-click the row and choose **Paste into previous app**. You can also copy paths, show originals in Finder or add them to the shelf.
+
+Finder’s Services menu includes **Copy to Pastes Clipboard** to send the selection to both the clipboard and history. The trial service name includes “Pastes Rust 1.6.0”. Service visibility is managed in System Settings → Keyboard → Keyboard Shortcuts → Services.
 
 File records store local paths, types and file sizes at copy time. Pasting uses the current contents at those paths. Pastes does not traverse directories or duplicate video files. Pinning a record does not back up the originals. When a source is missing or inaccessible, Pastes cancels the entire paste and prompts you to copy again. Deleting history leaves the originals intact.
 
@@ -70,12 +72,17 @@ One decodable image still follows the image history and shelf preferences. Multi
 
 ### Capture shelf
 
-![Pastes shelf with synthetic media](docs/images/pastes-shelf.png)
+![Folder, video, PDF, audio and archive cards on the shelf](docs/images/pastes-shelf-files.png)
 
-Enable the shelf in Settings → Shelf. Reveal it with the keyboard or menu bar. Hovering over the top edge alone never opens it. Add items by copying images, dropping files, selecting Import, or using the **Add to Pastes Capture Shelf** Finder service. The trial service includes “Pastes Rust 1.5.1” in its name. Service imports are pinned.
+[View the image shelf](docs/images/pastes-shelf.png)
 
-- Hover over an image to preview. Click to copy, double-click to open, long-press to edit, or right-click for more actions. Delete removes the selected card. Use ⌘Z to undo a single removal or an entire left/right batch, including pinned items. Esc dismisses the shelf.
-- Dragging out supplies a disposable file copy. Moving that copy in Finder or sending it to Trash removes the corresponding shelf item. Purge removed files to free their disk space permanently. Imported originals and clipboard history remain independent.
+In Settings → Shelf, **Collect copied videos** and **Collect copied files and folders** are independent and off by default. Enabling either also enables the shelf. Mixed selections remain a single history record, with one shelf card for each matching item. Right-click a file record to add the selection manually at any time.
+
+<img src="docs/images/pastes-shelf-sources-en.png" width="400" alt="Independent video and file collection settings" />
+
+- Cards with a link symbol use the original file. Adding the same path refreshes the card. Click or press ⌘C to copy, double-click to open and right-click to reveal in Finder. Removing or purging these cards leaves the originals untouched. Copy again after moving or renaming a file.
+- Add files by dragging them onto the shelf, using Import, or invoking **Add to Pastes Capture Shelf** in Finder. The Finder service pins the resulting cards. Hover to preview an image, long-press to edit a picture or video or to reveal other files in Finder. Delete removes the selected card. ⌘Z undoes a removal. Esc dismisses the shelf.
+- Dragging a linked item offers a copy to the receiving app without creating a staging file. Screenshots and older managed media still use disposable copies for dragging. Explicit video trimming creates a separate clip.
 - Custom retention defaults to 20 unpinned items. Adaptive retention fits one row, with pins counting against capacity. Extra pins remain available by scrolling. Hiding images in history is only a display filter while the shelf is enabled.
 - The optional screenshot watcher looks for stable, newly created images carrying the macOS capture marker. It leaves system shortcuts and screenshot destinations alone. Legacy preference recovery only restores settings still owned by an old Pastes capture inbox.
 
@@ -131,10 +138,10 @@ make run
 | `make run` | Build and open the optimized Pastes Rust trial |
 | `make run-debug` | Run Pastes Rust Debug with its own identity |
 | `make permissions` | Check the existing trial through LaunchServices without rebuilding, prompting, pasting or capturing |
-| `make release` | Optimized `build/Release/Pastes Rust 1.5.1.app` |
+| `make release` | Optimized `build/Release/Pastes Rust 1.6.0.app` |
 | `make distribution` | `build/Distribution/Pastes.app` with verified Sparkle framework |
 | `make package-dev` | Signed development ZIP, re-extracted for verification, plus SHA-256 file |
-| `make package` | arm64 DMG and `SHA256SUMS` under `build/releases/v1.5.1/` |
+| `make package` | arm64 DMG and `SHA256SUMS` under `build/releases/v1.6.0/` |
 | `make check` | Formatting and Clippy with warnings as errors |
 | `make test-core` | Rust tests and offline validator tests |
 | `make test-native` | Development bundle, signatures, native event loop and isolated fixtures |

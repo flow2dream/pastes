@@ -2,7 +2,7 @@
 //! AppKit can draw during modal tracking without borrowing the application state.
 use super::*;
 use objc2::Message;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Id {
     History,
@@ -30,6 +30,7 @@ pub enum Event {
     Press(Id, Cmd),
     Zoom(Id, f64, Point),
     Import(Vec<PathBuf>, bool),
+    CopyFiles(Vec<PathBuf>),
     Dragging(bool),
     Dragged(NSDragOperation),
     Menu(usize),
@@ -98,6 +99,7 @@ impl ActionElement {
 #[derive(Default)]
 pub struct Fields {
     id: Option<Id>,
+    managed_drag: Cell<bool>,
     scene: RefCell<Scene>,
     backdrop: RefCell<Option<glass::Backdrop>>,
 }
@@ -220,10 +222,11 @@ define_class!(
     unsafe impl NSDraggingSource for Canvas {
         #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
         fn mask(&self, _session: &NSDraggingSession, _context: NSDraggingContext) -> NSDragOperation {
-            NSDragOperation::Copy | NSDragOperation::Move | NSDragOperation::Delete
+            self.drag_mask()
         }
         #[unsafe(method(draggingSession:endedAtPoint:operation:))]
         fn ended(&self, _session: &NSDraggingSession, _point: NSPoint, op: NSDragOperation) {
+            self.ivars().managed_drag.set(false);
             dispatch(Event::Dragged(op))
         }
     }
@@ -235,6 +238,7 @@ impl Canvas {
     fn create(id: Id, frame: Rect) -> R<Self> {
         let this = Self::alloc(mt()).set_ivars(Fields {
             id: Some(id),
+            managed_drag: Cell::new(false),
             scene: RefCell::new(Scene::default()),
             backdrop: RefCell::new(None),
         });
@@ -353,7 +357,22 @@ impl Canvas {
         let tip = scene.tip(p).map(ns);
         self.setToolTip(tip.as_deref())
     }
-    pub fn drag_copy(&self, file: &Path, frame: Rect, thumb: &NSImage, event: &NSEvent) {
+    pub(super) fn drag_mask(&self) -> NSDragOperation {
+        if self.ivars().managed_drag.get() {
+            NSDragOperation::Copy | NSDragOperation::Move | NSDragOperation::Delete
+        } else {
+            NSDragOperation::Copy
+        }
+    }
+    pub fn drag_copy(
+        &self,
+        file: &Path,
+        frame: Rect,
+        thumb: &NSImage,
+        event: &NSEvent,
+        managed: bool,
+    ) {
+        self.ivars().managed_drag.set(managed);
         let u = url(file);
         let item = NSDraggingItem::initWithPasteboardWriter(
             NSDraggingItem::alloc(),

@@ -413,7 +413,7 @@ impl App {
             self.notice.clear();
             self.refresh()
         }
-        if self.last_poll.elapsed() >= Duration::from_millis(475) {
+        if self.last_poll.elapsed() >= Duration::from_millis(125) {
             self.last_poll = now;
             self.poll()
         }
@@ -479,7 +479,67 @@ impl App {
             log.tick(&self.prefs)
         }
     }
-    fn poll(&mut self) {
+    // Listening never writes back to the pasteboard. Both system copies and our
+    // copy-only Finder service keep one ordered selection in history, even if
+    // adding selected types to the shelf fails.
+    fn record_files(
+        store: &mut Storage,
+        files: &FileSelection,
+        prefs: &Prefs,
+    ) -> Result<(Option<String>, Option<String>)> {
+        store.history.add_files(files, prefs.history)?;
+        let selected = files
+            .items()
+            .iter()
+            .filter(|file| prefs.collect_file(file.kind));
+        match store.library.link_files(selected, false) {
+            Ok(last) => Ok((last, None)),
+            Err(e) => Ok((None, Some(e.to_string()))),
+        }
+    }
+    pub(super) fn remember_file_copy(&mut self, files: FileSelection, collect: bool) {
+        // Board::commit marks the new changeCount as our own. Record it once
+        // here, and never feed a shelf click back into shelf collection.
+        let mut prefs = self.prefs.clone();
+        prefs.enabled &= collect;
+        let epoch = self.presentation_epoch;
+        self.queue(
+            true,
+            move |s| Self::record_files(s, &files, &prefs),
+            move |a, r| match r {
+                Ok((Some(key), _)) if epoch == a.presentation_epoch => a.arrive(&key, None),
+                Ok((_, Some(msg))) => a.note(msg),
+                Err(e) => a.error(e),
+                _ => (),
+            },
+        );
+    }
+    fn copy_finder_selection(&mut self, paths: Vec<PathBuf>) {
+        self.focus.cancel();
+        let request = self.board.request();
+        self.queue(
+            false,
+            move |_| FileSelection::capture(paths),
+            move |a, r| {
+                if !a.board.current(request) {
+                    return;
+                }
+                let Ok(files) = r else {
+                    a.error(a.file_unavailable().into());
+                    return;
+                };
+                match a
+                    .board
+                    .commit(request, Ok(board::Prepared::Files(files.clone())))
+                {
+                    Ok(Some(_)) => a.remember_file_copy(files, true),
+                    Ok(None) => (),
+                    Err(e) => a.error(e),
+                }
+            },
+        );
+    }
+    pub(super) fn poll(&mut self) {
         let Some(value) = self.board.poll() else {
             return;
         };
@@ -489,6 +549,7 @@ impl App {
                 self.edit_data(move |store| store.history.add_text(&s, r.as_deref(), limit))
             }
             input => {
+                let prefs = self.prefs.clone();
                 let collect =
                     self.prefs.enabled && self.prefs.copied && self.snap.library_error.is_none();
                 let title = self.prefs.l("复制的图片", "Copied image").to_owned();
@@ -504,8 +565,8 @@ impl App {
                         let bytes = match input.resolve()? {
                             Payload::Image(b) => b,
                             Payload::Files(files) => {
-                                s.history.add_files(&files, limit)?;
-                                return Ok((None, None, None));
+                                let (key, error) = Self::record_files(s, &files, &prefs)?;
+                                return Ok((key, None, error));
                             }
                             Payload::Text(s0, r) => {
                                 s.history.add_text(&s0, r.as_deref(), limit)?;
@@ -551,6 +612,9 @@ impl App {
         self.focus.cancel();
         self.board.cancel_pending();
         self.focus.observe(ui::front(), std::process::id() as i32);
+        // Opening history immediately after Finder’s context menu must not wait
+        // for the next idle tick. Delayed providers remain pending until ready.
+        self.poll();
         let anchor = self
             .hooks
             .as_ref()
@@ -562,7 +626,7 @@ impl App {
         self.render_history();
         self.history.show(mouse, anchor);
     }
-    fn file_unavailable(&self) -> &'static str {
+    pub(super) fn file_unavailable(&self) -> &'static str {
         self.prefs
             .l("原项目不可用，请重新复制", "Item unavailable. Copy again.")
     }
@@ -625,6 +689,10 @@ impl App {
                     a.trace.event("paste_cancelled", target, None);
                     return;
                 }
+                let copied = match &r {
+                    Ok(board::Prepared::Files(files)) if !paste => Some(files.clone()),
+                    _ => None,
+                };
                 match a.board.commit(request, r) {
                     Err(e) => {
                         a.trace.event("copy_failed", target, None);
@@ -633,7 +701,14 @@ impl App {
                     Ok(None) => a.trace.event("copy_cancelled", target, None),
                     Ok(Some(g)) => {
                         a.trace.event("copy_written", target, Some(g));
-                        if !paste || a.trace.board.is_some() {
+                        if let Some(files) = copied {
+                            a.remember_file_copy(files, false);
+                            a.history.release_for_paste();
+                            a.note(a.prefs.l(
+                                "已复制文件 · 按 ⌘V 粘贴",
+                                "Files copied · Press ⌘V to paste",
+                            ));
+                        } else if !paste || a.trace.board.is_some() {
                             a.note(a.prefs.l("已复制", "Copied"));
                         } else if let Some(intent) = intent {
                             a.start_paste(intent, g);
@@ -756,6 +831,7 @@ impl App {
             }
             Event::Zoom(..) => {}
             Event::Import(paths, pin) => self.import_files(paths, pin),
+            Event::CopyFiles(paths) => self.copy_finder_selection(paths),
             Event::Dragging(b) => {
                 self.shelf.dropping = b;
                 self.render_shelf()
@@ -767,6 +843,16 @@ impl App {
         Ok(())
     }
     fn mouse(&mut self, id: Id, k: Mouse, p: Point, event: &NSEvent) -> Result<()> {
+        let k = if k == Mouse::Down
+            && matches!(id, Id::History | Id::Shelf)
+            && event
+                .modifierFlags()
+                .contains(NSEventModifierFlags::Control)
+        {
+            Mouse::Right
+        } else {
+            k
+        };
         if matches!(k, Mouse::Down | Mouse::Right) {
             self.focus.cancel();
         }
@@ -826,18 +912,36 @@ impl App {
                 }
             }
             Mouse::Right => {
-                if let Some(Cmd::Paste(key)) = command {
+                self.selected = None;
+                if let Some(Cmd::Paste(key) | Cmd::CopyHistory(key)) = command {
                     let pref = self.prefs.clone();
                     let Some(item) = self.snap.history.iter().find(|i| i.id == key) else {
                         return Ok(());
                     };
-                    let mut entries = vec![(pref.l("复制", "Copy"), Cmd::CopyHistory(key.clone()))];
+                    let label = if item.files.is_some() {
+                        pref.l("拷贝到剪贴板", "Copy to Clipboard")
+                    } else {
+                        pref.l("复制", "Copy")
+                    };
+                    let mut entries = vec![(label, Cmd::CopyHistory(key.clone()))];
                     if let Some(files) = &item.files {
                         let copy = if files.items().len() == 1 {
                             pref.l("复制路径", "Copy Path")
                         } else {
                             pref.l("复制全部路径", "Copy All Paths")
                         };
+                        entries.push((
+                            pref.l("粘贴到原应用", "Paste into previous app"),
+                            Cmd::Paste(key.clone()),
+                        ));
+                        entries.push((
+                            if files.items().len() > 1 {
+                                pref.l("全部加入图片架", "Add All to Shelf")
+                            } else {
+                                pref.l("加入图片架", "Add to Shelf")
+                            },
+                            Cmd::AddFilesToShelf(key.clone()),
+                        ));
                         entries.push((copy, Cmd::CopyPaths(key.clone())));
                         entries.push((
                             pref.l("在访达中显示", "Show in Finder"),
@@ -885,12 +989,18 @@ impl App {
         }
         let cmd = match (id, b.code, b.mods) {
             (Id::History, 53, _) if !self.history.query.is_empty() => Cmd::ClearSearch,
-            (Id::History, 36 | 76, _) => self.history.first.clone().map_or(Cmd::Noop, Cmd::Paste),
+            (Id::History, 36 | 76, _) => self
+                .history
+                .first
+                .as_ref()
+                .and_then(|key| self.snap.history.iter().find(|i| &i.id == key))
+                .map_or(Cmd::Noop, panels::history_action),
             (Id::Shelf, 51 | 117, _) => self
                 .shelf
                 .focus
                 .clone()
                 .map_or(Cmd::Noop, |k| Cmd::Remove(k, Remove::One)),
+            (Id::Shelf, 8, CMD) => self.shelf.focus.clone().map_or(Cmd::Noop, Cmd::MediaCopy),
             (Id::Shelf, 6, CMD) => Cmd::Undo,
             (Id::Editor(n), _, _) => return self.editor_key(n, b),
             (Id::Floating(_), 53, _) => {
@@ -999,6 +1109,19 @@ impl App {
             }
             Cmd::Paste(k) => self.history_copy(k, true),
             Cmd::CopyHistory(k) => self.history_copy(k, false),
+            Cmd::AddFilesToShelf(k) => {
+                self.focus.cancel();
+                self.board.cancel_pending();
+                if let Some(files) = self
+                    .snap
+                    .history
+                    .iter()
+                    .find(|i| i.id == k)
+                    .and_then(|i| i.files.clone())
+                {
+                    self.add_shelf_files(files);
+                }
+            }
             Cmd::RevealFiles(k) => self.reveal_files(k),
             Cmd::CopyPaths(k) => {
                 self.focus.cancel();
@@ -1074,6 +1197,18 @@ impl App {
             Cmd::Toggle(key) => {
                 match key {
                     system::COPIED => self.prefs.copied = !p.copied,
+                    system::VIDEOS | system::FILES => {
+                        let flag = if key == system::VIDEOS {
+                            &mut self.prefs.videos
+                        } else {
+                            &mut self.prefs.files
+                        };
+                        *flag = !*flag;
+                        if *flag && !p.enabled {
+                            self.enable_shelf();
+                            return Ok(());
+                        }
+                    }
                     system::HIDE => self.prefs.hide = !p.hide,
                     system::WATCH => self.prefs.watch = !p.watch,
                     system::ENABLED => {

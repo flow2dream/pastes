@@ -437,13 +437,118 @@ fn crash_recovery_resolves_both_sides_of_commit() -> Result<()> {
     Ok(())
 }
 #[test]
-fn movie_copies_preserve_original() -> Result<()> {
+fn shelf_references_survive_restart_without_copying_or_cleaning_up_originals() -> Result<()> {
+    let sandbox = Sandbox::new();
+    let mut st = sandbox.store();
+    let original = sandbox.0.join("selection");
+    fs::create_dir(&original)?;
+    let paths = ["nested", "cut.mov", "notes.pdf", "folder.mp4"].map(|name| original.join(name));
+    fs::create_dir(&paths[0])?;
+    fs::write(paths[0].join("keep.txt"), b"kept")?;
+    // A sparse video is intentionally much larger than the small manifest.
+    fs::File::create(&paths[1])?.set_len(4_000_000_000)?;
+    fs::write(&paths[2], b"first")?;
+    fs::create_dir(&paths[3])?;
+    let files = FileSelection::capture(paths.to_vec())?;
+    let history = st.history.add_files(&files, 10)?;
+    let id = st.library.link_files(files.items(), false)?.unwrap();
+    assert_eq!(st.library.link_files(files.items(), true)?.unwrap(), id);
+    assert!(st.library.items().iter().all(|i| i.pinned));
+    assert_eq!(st.library.items().len(), 4);
+    assert_eq!(st.library.items()[1].kind, pastes::library::Kind::Movie);
+    let manifest = sandbox.lib().join("library.json");
+    assert_eq!(fs::read_dir(sandbox.lib())?.count(), 1);
+    assert!(fs::metadata(&manifest)?.len() < 8192);
+    assert_eq!(fs::read_dir(&original)?.count(), 4);
+    st.history.delete(&history)?;
+    drop(st);
+    let mut st = sandbox.store();
+    assert_eq!(st.library.visible().len(), 4);
+    for (row, path) in st.library.items().iter().zip(&paths) {
+        assert_eq!(st.library.path(&row.id)?, *path);
+        assert!(!sandbox.lib().join(&row.filename).exists());
+    }
+    fs::write(&paths[2], b"second revision")?;
+    let refreshed = FileSelection::capture(vec![paths[2].clone()])?;
+    let doc = st.library.link_files(refreshed.items(), false)?.unwrap();
+    assert_eq!(
+        st.library.get(&doc)?.source.as_ref().unwrap().bytes,
+        Some(15)
+    );
+    st.library.remove(&doc, Remove::One)?;
+    st.library.undo()?;
+    for row in st.library.visible() {
+        st.library.remove(&row.id, Remove::One)?;
+    }
+    st.library.purge()?;
+    assert!(st.library.items().is_empty());
+    assert_eq!(fs::read(paths[0].join("keep.txt"))?, b"kept");
+    assert_eq!(fs::metadata(&paths[1])?.len(), 4_000_000_000);
+    assert_eq!(fs::read(&paths[2])?, b"second revision");
+    assert!(paths[3].is_dir());
+    assert_eq!(fs::read_dir(&original)?.count(), 4);
+    Ok(())
+}
+
+#[test]
+fn shelf_reference_batch_failure_leaves_no_partial_cards_and_no_recovery_deletion() -> Result<()> {
+    let s = Sandbox::new();
+    let mut st = s.store();
+    let a = s.0.join("a");
+    let b = s.0.join("b");
+    fs::write(&a, b"keep")?;
+    fs::create_dir(&b)?;
+    let files = FileSelection::capture(vec![a.clone(), b.clone()])?;
+    fs::rename(&b, s.0.join("moved"))?;
+    assert!(st.library.link_files(files.items(), false).is_err());
+    assert!(st.library.visible().is_empty());
+    assert_eq!(fs::read_dir(s.lib())?.count(), 0);
+    let key = st.library.link_files(&files.items()[..1], false)?.unwrap();
+    let sentinel = s.lib().join(&st.library.get(&key)?.filename);
+    fs::write(&sentinel, b"unmanaged")?;
+    st.library.remove(&key, Remove::One)?;
+    let before = st.library.items().to_vec();
+    drop(st);
+    fs::write(
+        s.lib().join(".pastes-purge.json"),
+        serde_json::to_vec(&serde_json::json!({"before":before}))?,
+    )?;
+    fs::write(s.lib().join("library.json"), b"[]")?;
+    let st = s.store();
+    assert!(st.library.items().is_empty());
+    assert_eq!(fs::read(&a)?, b"keep");
+    assert_eq!(fs::read(sentinel)?, b"unmanaged");
+    Ok(())
+}
+
+#[test]
+fn shelf_reference_rejects_malformed_paths_on_reopen() -> Result<()> {
+    let s = Sandbox::new();
+    let mut st = s.store();
+    let path = s.0.join("movie.mov");
+    fs::write(&path, b"clip")?;
+    let files = FileSelection::capture(vec![path.clone()])?;
+    st.library.link_files(files.items(), false)?;
+    let mut saved = serde_json::to_value(st.library.items())?;
+    drop(st);
+    saved[0]["fileReference"]["path"] = serde_json::json!("../../not-an-absolute-path");
+    let bytes = serde_json::to_vec(&saved)?;
+    let manifest = s.lib().join("library.json");
+    fs::write(&manifest, &bytes)?;
+    assert!(Storage::open(&s.0, Limit::default()).is_err());
+    assert_eq!(fs::read(manifest)?, bytes);
+    assert_eq!(fs::read(path)?, b"clip");
+    Ok(())
+}
+
+#[test]
+fn rendered_movie_storage_preserves_original() -> Result<()> {
     let s = Sandbox::new();
     let mut st = s.store();
     let file = s.0.join("sample.mov");
     fs::write(&file, b"media")?;
-    let key = st.library.import_movie(&file, false)?;
-    assert_eq!(st.library.import_movie(&file, true)?, key);
+    let key = st.library.store_rendered_movie(&file, false)?;
+    assert_eq!(st.library.store_rendered_movie(&file, true)?, key);
     assert!(st.library.get(&key)?.pinned);
     st.library.remove(&key, Remove::One)?;
     st.library.purge()?;

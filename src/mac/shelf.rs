@@ -10,6 +10,55 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+fn file_card(s: &mut Scene, r: Rect, radius: f64, item: &Item, p: &Prefs, t: Theme) {
+    let kind = item.source.as_ref().map_or(FileKind::File, |f| f.kind);
+    let (symbol, accent) = match kind {
+        FileKind::Folder => ("folder.fill", BLUE),
+        FileKind::Video => ("film", draw::INDIGO),
+        FileKind::Pdf => ("doc.richtext", RED),
+        FileKind::Audio => ("waveform", draw::TEAL),
+        FileKind::Image => ("photo", draw::TEAL),
+        FileKind::Archive => ("archivebox.fill", duck::AMBER),
+        FileKind::Symlink => ("link", draw::INDIGO),
+        _ => ("doc.fill", BLUE),
+    };
+    let (top, bottom, ink, sub) = if t.dark {
+        (
+            Color(0x233755, 1.),
+            Color(0x142644, 1.),
+            WHITE,
+            Color(0xc3d9ff, 1.),
+        )
+    } else {
+        (WHITE, Color(0xe1efff, 1.), NAVY, Color(0x405e85, 1.))
+    };
+    s.gradient(r, radius, top, bottom, 60.);
+    let cy = r.top() - 28.;
+    s.oval(rect(0., 0., 36., 36.).at(pt(r.center().x, cy)), WHITE, 0.);
+    s.icon(
+        rect(0., 0., 22., 22.).at(pt(r.center().x, cy)),
+        symbol,
+        accent,
+    );
+    s.icon(rect(r.x + 9., r.top() - 23., 13., 13.), "link", sub);
+    let title = item.title.replace(['\r', '\n', '\t'], " ");
+    s.center(
+        rect(r.x + 6., r.y + 23., r.w - 12., 20.),
+        title,
+        12.,
+        0.35,
+        ink,
+    );
+    let (zh, en) = panels::file_labels(kind);
+    s.center(
+        rect(r.x + 17., r.y + 5., r.w - 34., 17.),
+        p.l(zh, en),
+        10.5,
+        0.22,
+        sub,
+    );
+}
+
 pub struct Shelf {
     pub win: Window,
     pub preview: Window,
@@ -23,12 +72,18 @@ pub struct Shelf {
     reveal: Option<Instant>,
     arrived: Option<(String, Instant)>,
     copied: Option<(String, Instant)>,
-    dragged: Option<(String, PathBuf)>,
+    dragged: Option<ShelfDrag>,
     page_width: f64,
     region: ShelfRegion,
     top: f64,
     flights: Vec<Flight>,
     generation: u64,
+}
+// Only the managed variant owns a disposable staging directory. A drag of a
+// reference cannot reach temporary-file cleanup or Finder's trash operation.
+enum ShelfDrag {
+    Reference,
+    Managed { key: String, file: PathBuf },
 }
 struct Flight {
     win: Window,
@@ -93,8 +148,14 @@ impl App {
     pub fn item(&self, key: &str) -> Option<Item> {
         self.snap.shelf.iter().find(|i| i.id == key).cloned()
     }
-    pub fn media_path(&self, item: &Item) -> PathBuf {
-        self.folder.join("CaptureLibrary").join(&item.filename)
+    pub fn media_path(&self, item: &Item) -> Result<PathBuf> {
+        item.path(&self.folder.join("CaptureLibrary")).map_err(|e| {
+            if item.source.is_some() {
+                self.file_unavailable().into()
+            } else {
+                e
+            }
+        })
     }
     pub fn show_shelf(&mut self, brief: bool) {
         if !self.prefs.enabled || self.capturing {
@@ -174,8 +235,8 @@ impl App {
             s.text(
                 rect(b.x + 87., b.y + 16., b.w - 148., 22.),
                 p.l(
-                    "也可以把图片或视频拖到这里",
-                    "Or drop images or videos here",
+                    "也可拖入图片、视频、文件或文件夹",
+                    "Drop files, videos or folders here",
                 ),
                 13.,
                 0.18,
@@ -242,7 +303,14 @@ impl App {
                 63.,
             );
             s.fill(card, radius, Color(0x203866, 1.));
-            if let Some(im) = im {
+            let file_placeholder = item.kind == Kind::File
+                || (item.kind == Kind::Movie && item.source.is_some() && im.is_none());
+            if file_placeholder {
+                file_card(&mut s, card, radius, item, &p, t);
+                if item.kind == Kind::Movie {
+                    load.push(item.clone());
+                }
+            } else if let Some(im) = im {
                 s.image(card, im, radius)
             } else {
                 load.push(item.clone());
@@ -269,9 +337,35 @@ impl App {
                 if focus || hover { 2.3 } else { 1. },
             );
             s.border(card.inset(-0.4), radius + 0.4, WHITE.a(0.72), 0.8);
-            if item.kind == Kind::Movie && !copied {
+            if item.kind == Kind::Movie && !file_placeholder && !copied {
                 let d = card.w.min(card.h).clamp(18., 36.);
                 s.disc(rect(0., 0., d, d).at(card.center()), "play.fill", BLUE);
+            }
+            if item.source.is_some()
+                && item.kind == Kind::Movie
+                && im.is_some()
+                && card.w >= 50.
+                && card.h >= 42.
+            {
+                let link = rect(card.x + 5., card.top() - 24., 19., 19.);
+                s.oval(link, NAVY.a(0.82), 0.);
+                s.icon(link.inset(4.), "link", WHITE);
+                if card.h >= 84. && card.w >= 86. && !copied {
+                    let name = rect(
+                        card.x + 4.,
+                        card.y + 4.,
+                        card.w - if item.pinned { 35. } else { 8. },
+                        20.,
+                    );
+                    s.fill(name, 9., NAVY.a(0.82));
+                    s.center(
+                        rect(name.x + 4., name.y, name.w - 8., name.h),
+                        item.title.replace(['\n', '\t', '\r'], " "),
+                        10.5,
+                        0.24,
+                        WHITE,
+                    );
+                }
             }
             if item.pinned && card.w >= 35. && card.h >= 28. {
                 let pin = rect(card.right() - 28., card.y + 5., 23., 23.);
@@ -404,6 +498,7 @@ impl App {
                 match item.kind {
                     Kind::Image => board::thumbnail(&fs::read(file)?, 360),
                     Kind::Movie => movie::thumbnail(&file),
+                    Kind::File => Err("File cards do not use thumbnails".into()),
                 }
             },
             move |a, r| a.thumbnail_done(digest, r),
@@ -440,6 +535,9 @@ impl App {
             return;
         }
         let Some(i) = self.item(&key) else { return };
+        if i.kind == Kind::File {
+            return;
+        }
         let Some(to) = self.shelf.card(&key) else {
             return;
         };
@@ -534,7 +632,12 @@ impl App {
             self.shelf.pressed = None;
             self.shelf.click = None;
             self.hide_shelf();
-            if let Err(e) = self.shelf_command(Cmd::Edit(key)) {
+            let action = if self.item(&key).is_some_and(|i| i.kind == Kind::File) {
+                Cmd::RevealMedia(key)
+            } else {
+                Cmd::Edit(key)
+            };
+            if let Err(e) = self.shelf_command(action) {
                 self.error(e)
             }
             return;
@@ -686,56 +789,68 @@ impl App {
                     self.shelf.click = None;
                     self.shelf.focus = Some(key.clone());
                     self.render_shelf();
-                    self.menu(
-                        Id::Shelf,
-                        vec![
-                            (l("复制", "Copy"), Cmd::MediaCopy(key.clone())),
-                            (
-                                l("悬浮参考", "Float above windows"),
-                                Cmd::Float(key.clone()),
-                            ),
-                            (
-                                if item.kind == Kind::Image {
-                                    l("编辑…", "Edit…")
-                                } else {
-                                    l("播放与裁剪…", "Play and trim…")
-                                },
-                                Cmd::Edit(key.clone()),
-                            ),
-                            (l("打开", "Open"), Cmd::Open(key.clone())),
-                            (l("另存为…", "Save as…"), Cmd::Export(key.clone())),
-                            (
-                                if item.pinned {
-                                    l("取消固定", "Unpin")
-                                } else {
-                                    l("固定", "Pin")
-                                },
-                                Cmd::MediaPin(key.clone()),
-                            ),
-                            ("", Cmd::Noop),
-                            (
-                                l("移除此项", "Remove this item"),
-                                Cmd::Remove(key.clone(), Remove::One),
-                            ),
-                            (
-                                l("移除左侧所有项目", "Remove all to the left"),
-                                Cmd::Remove(key.clone(), Remove::Left),
-                            ),
-                            (
-                                l("移除右侧所有项目", "Remove all to the right"),
-                                Cmd::Remove(key, Remove::Right),
-                            ),
-                            (
-                                l("撤销移除", "Undo removal"),
-                                if self.snap.can_undo {
-                                    Cmd::Undo
-                                } else {
-                                    Cmd::Noop
-                                },
-                            ),
-                        ],
-                        Some(rp(NSEvent::mouseLocation())),
-                    );
+                    let copy = if item.kind == Kind::Image {
+                        l("复制", "Copy")
+                    } else {
+                        l("拷贝到剪贴板", "Copy to Clipboard")
+                    };
+                    let mut entries = vec![(copy, Cmd::MediaCopy(key.clone()))];
+                    if item.source.is_some() {
+                        entries.push((
+                            l("在访达中显示", "Show in Finder"),
+                            Cmd::RevealMedia(key.clone()),
+                        ));
+                    }
+                    if item.kind != Kind::File {
+                        entries.push((
+                            l("悬浮参考", "Float above windows"),
+                            Cmd::Float(key.clone()),
+                        ));
+                        entries.push((
+                            if item.kind == Kind::Image {
+                                l("编辑…", "Edit…")
+                            } else {
+                                l("播放与裁剪…", "Play and trim…")
+                            },
+                            Cmd::Edit(key.clone()),
+                        ));
+                    }
+                    entries.push((l("打开", "Open"), Cmd::Open(key.clone())));
+                    if item.source.is_none() {
+                        entries.push((l("另存为…", "Save as…"), Cmd::Export(key.clone())));
+                    }
+                    entries.extend([
+                        (
+                            if item.pinned {
+                                l("取消固定", "Unpin")
+                            } else {
+                                l("固定", "Pin")
+                            },
+                            Cmd::MediaPin(key.clone()),
+                        ),
+                        ("", Cmd::Noop),
+                        (
+                            l("移除此项", "Remove this item"),
+                            Cmd::Remove(key.clone(), Remove::One),
+                        ),
+                        (
+                            l("移除左侧所有项目", "Remove all to the left"),
+                            Cmd::Remove(key.clone(), Remove::Left),
+                        ),
+                        (
+                            l("移除右侧所有项目", "Remove all to the right"),
+                            Cmd::Remove(key, Remove::Right),
+                        ),
+                        (
+                            l("撤销移除", "Undo removal"),
+                            if self.snap.can_undo {
+                                Cmd::Undo
+                            } else {
+                                Cmd::Noop
+                            },
+                        ),
+                    ]);
+                    self.menu(Id::Shelf, entries, Some(rp(NSEvent::mouseLocation())));
                 }
             }
             Mouse::Scroll => {
@@ -758,14 +873,24 @@ impl App {
                     self.shelf.pressed = None;
                     self.shelf.click = None;
                     let item = self.item(&key).ok_or("Unknown item")?;
-                    let source = self.media_path(&item);
-                    if !source.symlink_metadata()?.is_file() {
-                        return Err("Invalid source".into());
-                    }
-                    let dir = std::env::temp_dir().join(format!("Pastes-Drag-{}", pastes::id()));
-                    pastes::ensure_private_folder(&dir)?;
-                    let copy = dir.join(item.export_name());
-                    fs::copy(&source, &copy)?;
+                    let source = self.media_path(&item)?;
+                    let managed = item.source.is_none();
+                    let (copy, drag) = if managed {
+                        let dir =
+                            std::env::temp_dir().join(format!("Pastes-Drag-{}", pastes::id()));
+                        pastes::ensure_private_folder(&dir)?;
+                        let copy = dir.join(item.export_name());
+                        fs::copy(&source, &copy)?;
+                        (
+                            copy.clone(),
+                            ShelfDrag::Managed {
+                                key: key.clone(),
+                                file: copy,
+                            },
+                        )
+                    } else {
+                        (source, ShelfDrag::Reference)
+                    };
                     let image = self.thumbs.get(&item.digest).cloned().unwrap_or_else(|| {
                         NSWorkspace::sharedWorkspace().iconForFile(&ns(&copy.to_string_lossy()))
                     });
@@ -775,8 +900,11 @@ impl App {
                         .view
                         .rect(&Cmd::Media(key.clone()))
                         .unwrap_or(rect(p.x - 40., p.y - 40., 80., 80.));
-                    self.shelf.dragged = Some((key, copy.clone()));
-                    self.shelf.win.view.drag_copy(&copy, frame, &image, e);
+                    self.shelf.dragged = Some(drag);
+                    self.shelf
+                        .win
+                        .view
+                        .drag_copy(&copy, frame, &image, e, managed);
                 }
             }
             Mouse::Move => {}
@@ -784,7 +912,7 @@ impl App {
         Ok(())
     }
     pub fn dragged(&mut self, op: NSDragOperation) {
-        let Some((key, file)) = self.shelf.dragged.take() else {
+        let Some(ShelfDrag::Managed { key, file }) = self.shelf.dragged.take() else {
             return;
         };
         if let Some(temp) = file.parent().map(Path::to_owned) {
@@ -814,27 +942,38 @@ impl App {
         self.shelf.dismiss_preview();
         match cmd {
             Cmd::MediaCopy(key) => {
+                self.shelf.click = None;
                 self.focus.cancel();
                 let request = self.board.request();
                 let id = key.clone();
+                let missing = self.file_unavailable();
                 self.queue(
                     false,
                     move |s| {
-                        let path = s.library.path(&id)?;
+                        let path = s.library.path(&id).map_err(|_| missing)?;
                         match s.library.get(&id)?.kind {
                             Kind::Image => board::Prepared::new(Payload::Image(fs::read(path)?)),
-                            Kind::Movie => {
+                            Kind::Movie | Kind::File => {
                                 Ok(board::Prepared::Files(FileSelection::capture(vec![path])?))
                             }
                         }
                     },
-                    move |a, r| match a.board.commit(request, r) {
-                        Ok(Some(_)) => {
-                            a.shelf.copied = Some((key, Instant::now()));
-                            a.render_shelf()
+                    move |a, r| {
+                        let files = match &r {
+                            Ok(board::Prepared::Files(files)) => Some(files.clone()),
+                            _ => None,
+                        };
+                        match a.board.commit(request, r) {
+                            Ok(Some(_)) => {
+                                if let Some(files) = files {
+                                    a.remember_file_copy(files, false);
+                                }
+                                a.shelf.copied = Some((key, Instant::now()));
+                                a.render_shelf()
+                            }
+                            Ok(None) => (),
+                            Err(e) => a.error(e),
                         }
-                        Ok(None) => (),
-                        Err(e) => a.error(e),
                     },
                 );
             }
@@ -848,18 +987,29 @@ impl App {
                 self.edit_data(move |s| s.library.remove(&key, side))
             }
             Cmd::Undo => self.edit_data(|s| s.library.undo()),
+            Cmd::RevealMedia(key) => {
+                let item = self.item(&key).ok_or("Unknown item")?;
+                let file = self.media_path(&item)?;
+                self.hide_shelf();
+                if !self.prefs.isolated {
+                    NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(
+                        &NSArray::from_retained_slice(&[url(&file)]),
+                    );
+                }
+            }
             Cmd::Open(key) => {
                 let item = self.item(&key).ok_or("Unknown item")?;
-                let file = self.media_path(&item);
-                if !file.symlink_metadata()?.is_file()
-                    || !NSWorkspace::sharedWorkspace().openURL(&url(&file))
-                {
+                let file = self.media_path(&item)?;
+                if !self.prefs.isolated && !NSWorkspace::sharedWorkspace().openURL(&url(&file)) {
                     return Err("Unable to open item".into());
                 }
                 self.hide_shelf()
             }
             Cmd::Export(key) => {
                 let item = self.item(&key).ok_or("Unknown item")?;
+                if item.source.is_some() {
+                    return Ok(());
+                }
                 self.hide_shelf();
                 if let Some(dest) = system::destination(&item.export_name()) {
                     if !self.external_destination(&dest) {
@@ -885,7 +1035,10 @@ impl App {
             Cmd::Float(key) => self.float_shelf(&key)?,
             Cmd::Edit(key) => {
                 let item = self.item(&key).ok_or("Unknown item")?;
-                let file = self.media_path(&item);
+                if item.kind == Kind::File {
+                    return Ok(());
+                }
+                let file = self.media_path(&item)?;
                 self.hide_shelf();
                 if !file.symlink_metadata()?.is_file() {
                     return Err("Invalid file".into());
@@ -900,13 +1053,51 @@ impl App {
         }
         Ok(())
     }
+    pub(super) fn add_shelf_files(&mut self, files: FileSelection) {
+        self.link_selection(move || Ok(files), false);
+    }
+    fn link_selection(
+        &mut self,
+        selection: impl FnOnce() -> Result<FileSelection> + Send + 'static,
+        pin: bool,
+    ) {
+        let epoch = self.presentation_epoch;
+        self.queue(
+            true,
+            move |s| {
+                let files = selection()?;
+                s.library
+                    .link_files(files.items(), pin)?
+                    .ok_or_else(|| "Empty selection".into())
+            },
+            move |a, r| match r {
+                Ok(key) => {
+                    a.enable_shelf();
+                    a.note(a.prefs.l("已加入图片架 · 引用原件", "Linked to shelf"));
+                    if epoch == a.presentation_epoch {
+                        a.arrive(&key, None)
+                    }
+                }
+                Err(e) => a.error(e),
+            },
+        );
+    }
     pub fn import_files(&mut self, paths: Vec<PathBuf>, pin: bool) {
         if paths.is_empty() {
             return;
         }
-        self.enable_shelf();
-        for file in paths {
-            self.import_file(file, pin, None, false)
+        // Keep the image editor path for imported pictures. Link the rest in
+        // one transaction even when a large selection arrives via Finder.
+        let (images, files): (Vec<_>, Vec<_>) =
+            paths.into_iter().partition(|path| image_path(path));
+        if !images.is_empty() {
+            self.enable_shelf();
+            for image in images {
+                self.import_file(image, pin, None, false);
+            }
+        }
+        if !files.is_empty() {
+            self.link_selection(move || FileSelection::capture(files), pin);
         }
     }
     pub fn import_file(
@@ -922,24 +1113,20 @@ impl App {
         self.queue(
             true,
             move |s| {
-                if !file.symlink_metadata()?.is_file() {
-                    return Err("Not a regular media file".into());
-                }
-                let title = file
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
-                if movie_path(&file) {
-                    if !movie::playable(&file) {
-                        return Err("Unsupported video".into());
+                let files = FileSelection::capture(vec![file.clone()])?;
+                let source = &files.items()[0];
+                if temporary {
+                    if source.kind != FileKind::Video || !movie::playable(&file) {
+                        return Err("Invalid video export".into());
                     }
-                    s.library.import_movie(&file, pin)
-                } else if image_path(&file) {
+                    s.library.store_rendered_movie(&file, pin)
+                } else if source.kind == FileKind::Image {
                     let bytes = board::png(&fs::read(&file)?)?;
-                    s.save_image(&bytes, &title, Target::Copy, pin, limit)
+                    s.save_image(&bytes, source.name(), Target::Copy, pin, limit)
                 } else {
-                    Err("Unsupported media type".into())
+                    s.library
+                        .link_files(files.items(), pin)?
+                        .ok_or_else(|| "Empty selection".into())
                 }
             },
             move |a, r| {

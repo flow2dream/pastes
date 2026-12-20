@@ -1,5 +1,6 @@
 //! Poll once per generation. Never inspect content after a private marker.
 use super::*;
+use objc2::ClassType;
 use objc2_core_graphics::{CGEvent, CGEventFlags, CGPreflightPostEventAccess};
 use pastes::policy;
 const STRING: &str = "public.utf8-plain-text";
@@ -7,6 +8,7 @@ const RTF: &str = "public.rtf";
 const TIFF: &str = "public.tiff";
 const PNG: &str = "public.png";
 const FILE: &str = "public.file-url";
+const URL: &str = "public.url";
 const NAMES: &str = "NSFilenamesPboardType";
 pub fn image(data: &[u8]) -> Option<R<NSImage>> {
     NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(data))
@@ -116,8 +118,7 @@ impl Prepared {
         Self::Image(PNG, bytes)
     }
 }
-fn local_path(value: &NSString) -> Option<PathBuf> {
-    let u = NSURL::URLWithString(value)?;
+fn local_url(u: &NSURL) -> Option<PathBuf> {
     if !u.isFileURL()
         || u.host().is_some_and(|h| {
             let host = h.to_string();
@@ -126,73 +127,134 @@ fn local_path(value: &NSString) -> Option<PathBuf> {
     {
         return None;
     }
-    path(&u).filter(|p| FileSelection::valid_path(p))
+    let plain = if u.isFileReferenceURL() {
+        path(&*u.filePathURL()?)
+    } else {
+        path(u)
+    };
+    plain.filter(|p| FileSelection::valid_path(p))
 }
 
-// None means promised data is not ready yet. An empty result rejects the
-// whole selection, so an invalid URL can never silently drop one of the files.
-fn file_paths(pb: &NSPasteboard, modern: bool, legacy: bool) -> Option<Vec<PathBuf>> {
-    let items = pb.pasteboardItems().unwrap_or_default();
-    selection_paths(&items, modern, || {
-        if legacy {
-            pb.propertyListForType(&ns(NAMES))
-        } else {
-            None
-        }
-    })
+fn native_paths(pb: &NSPasteboard) -> Option<Vec<PathBuf>> {
+    // SAFETY: NSURL conforms to NSPasteboardReading. Restrict the reader to
+    // local file URLs. Never ask a file promise provider to create a file.
+    let values = unsafe {
+        let keys = [NSPasteboardURLReadingFileURLsOnlyKey];
+        let yes = NSNumber::numberWithBool(true);
+        let options = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &[&*yes]);
+        pb.readObjectsForClasses_options(&NSArray::from_slice(&[NSURL::class()]), Some(&options))?
+    };
+    values
+        .iter()
+        .map(|object| local_url(object.downcast_ref::<NSURL>()?))
+        .collect()
 }
+
+fn marked(items: &NSArray<NSPasteboardItem>) -> bool {
+    items
+        .iter()
+        .any(|item| item.types().iter().any(|t| policy::private(&t.to_string())))
+}
+
+// A pending representation must be retried on the same changeCount. An invalid
+// file or contradictory selection is rejected as a whole, never as a subset.
 fn selection_paths(
     items: &NSArray<NSPasteboardItem>,
     modern: bool,
     legacy: impl FnOnce() -> Option<R<AnyObject>>,
+    native: impl FnOnce() -> Option<Vec<PathBuf>>,
 ) -> Option<Vec<PathBuf>> {
-    if items
-        .iter()
-        .any(|item| item.types().iter().any(|t| policy::private(&t.to_string())))
-    {
+    if marked(items) {
         return Some(vec![]);
     }
-    let mut paths = Vec::new();
+    // Keep the original indexes even for a delayed provider in the middle of
+    // a group. Any fallback must agree with every address already available.
+    let mut slots = Vec::new();
     if modern {
-        let kind = ns(FILE);
         for item in items.iter() {
-            if !item.types().containsObject(&kind) {
+            let types = item.types();
+            let kind = if types.containsObject(&ns(FILE)) {
+                ns(FILE)
+            } else if types.containsObject(&ns(URL)) {
+                ns(URL)
+            } else {
+                if !types.is_empty()
+                    && types
+                        .iter()
+                        .all(|t| t.to_string().starts_with("com.apple.finder."))
+                {
+                    continue;
+                }
+                slots.push(None);
                 continue;
-            }
-            let Some(file) = local_path(&*item.stringForType(&kind)?) else {
+            };
+            let Some(value) = item.stringForType(&kind) else {
+                slots.push(None);
+                continue;
+            };
+            let Some(file) = NSURL::URLWithString(&value).and_then(|u| local_url(&u)) else {
                 return Some(vec![]);
             };
-            paths.push(file);
+            slots.push(Some(file));
         }
     }
-    // Legacy applications may advertise a list plus a single compatibility
-    // URL for the first file. Use that list only if it agrees with the URL.
-    if paths.len() <= 1 {
-        if let Some(value) = legacy()
-            && let Some(list) = value.downcast_ref::<NSArray>()
-        {
-            let mut old = Vec::with_capacity(list.len());
-            for name in list.iter() {
-                let Some(value) = name.downcast_ref::<NSString>() else {
-                    return Some(vec![]);
-                };
-                let path = PathBuf::from(value.to_string());
-                if !FileSelection::valid_path(&path) {
-                    return Some(vec![]);
-                }
-                old.push(path);
-            }
-            if old.len() > paths.len() {
-                return Some(if old.starts_with(&paths) { old } else { vec![] });
-            }
-        } else if paths.is_empty() {
+    let pending = slots.is_empty() || slots.iter().any(Option::is_none);
+    let reconcile = |paths: Vec<PathBuf>| {
+        if paths.is_empty() || paths.len() < slots.len() {
             return None;
         }
+        let agrees = slots
+            .iter()
+            .zip(&paths)
+            .all(|(known, candidate)| known.as_ref().is_none_or(|p| p == candidate));
+        Some(if agrees { paths } else { vec![] })
+    };
+    // Legacy applications sometimes publish just the first item as a URL.
+    // Prefer a longer compatible list. For a fully resolved URL keep the
+    // original path, including symlinks and non-normalized Unicode names.
+    if (slots.len() <= 1 || pending)
+        && let Some(value) = legacy()
+        && let Some(list) = value.downcast_ref::<NSArray>()
+        && (pending || list.len() > slots.len())
+    {
+        let mut old = Vec::with_capacity(list.len());
+        for name in list.iter() {
+            let Some(value) = name.downcast_ref::<NSString>() else {
+                return Some(vec![]);
+            };
+            let path = PathBuf::from(value.to_string());
+            if !FileSelection::valid_path(&path) {
+                return Some(vec![]);
+            }
+            old.push(path);
+        }
+        if let Some(paths) = reconcile(old) {
+            return Some(paths);
+        }
     }
-    if modern && paths.len() != items.len() {
-        return Some(vec![]);
+    if pending {
+        return reconcile(native()?);
     }
-    Some(paths)
+    slots.into_iter().collect()
+}
+
+fn file_paths(
+    pb: &NSPasteboard,
+    items: &NSArray<NSPasteboardItem>,
+    modern: bool,
+    legacy: bool,
+) -> Option<Vec<PathBuf>> {
+    selection_paths(
+        items,
+        modern,
+        || legacy.then(|| pb.propertyListForType(&ns(NAMES))).flatten(),
+        || native_paths(pb),
+    )
+}
+
+fn advertises(items: &NSArray<NSPasteboardItem>, types: &NSArray<NSString>, name: &str) -> bool {
+    let name = ns(name);
+    types.containsObject(&name) || items.iter().any(|item| item.types().containsObject(&name))
 }
 
 pub fn files(pb: &NSPasteboard) -> Vec<PathBuf> {
@@ -202,12 +264,13 @@ pub fn files(pb: &NSPasteboard) -> Vec<PathBuf> {
     if types.iter().any(|t| policy::private(&t.to_string())) {
         return vec![];
     }
-    file_paths(
-        pb,
-        types.containsObject(&ns(FILE)),
-        types.containsObject(&ns(NAMES)),
-    )
-    .unwrap_or_default()
+    let items = pb.pasteboardItems().unwrap_or_default();
+    let modern = advertises(&items, &types, FILE) || advertises(&items, &types, URL);
+    let legacy = advertises(&items, &types, NAMES);
+    if !(modern || legacy) {
+        return vec![];
+    }
+    file_paths(pb, &items, modern, legacy).unwrap_or_default()
 }
 
 pub fn urls(files: &FileSelection) -> Vec<R<NSURL>> {
@@ -269,10 +332,23 @@ fn read(pb: &NSPasteboard) -> Option<Option<Input>> {
     if types.iter().any(|t| policy::private(&t.to_string())) {
         return Some(None);
     }
+    let items = pb.pasteboardItems().unwrap_or_default();
+    if marked(&items) {
+        return Some(None);
+    }
     let has = |s| types.containsObject(&ns(s));
-    if has(FILE) || has(NAMES) {
-        let files = file_paths(pb, has(FILE), has(NAMES))?;
-        return Some((!files.is_empty()).then_some(Input::Files(files)));
+    let file = advertises(&items, &types, FILE);
+    let names = advertises(&items, &types, NAMES);
+    let url = advertises(&items, &types, URL);
+    if file || names || url {
+        let files = file_paths(pb, &items, file || url, names)?;
+        if !files.is_empty() {
+            return Some(Some(Input::Files(files)));
+        }
+        // An ordinary web URL can still have a perfectly valid plain text form.
+        if file || names {
+            return Some(None);
+        }
     }
     for t in [PNG, TIFF] {
         if has(t)
@@ -425,8 +501,9 @@ impl Board {
                 let written = pb.changeCount();
                 // writeObjects may advance changeCount after clearContents.
                 // Verify the ordered URLs before adopting the new generation.
-                let ok = file_paths(pb, true, false)
-                    .is_some_and(|paths| paths.iter().eq(files.items().iter().map(|f| &f.path)));
+                let ok = self::files(pb)
+                    .iter()
+                    .eq(files.items().iter().map(|f| &f.path));
                 if ok && pb.changeCount() == written {
                     self.generation.own(written);
                 }
@@ -668,6 +745,33 @@ fn check_files(b: &mut Board) -> Result<()> {
         b.poll().ok_or("Missing legacy file list")?.resolve()?,
         payload
     );
+    // The generic URL type also occurs in Finder-compatible context menu
+    // providers. A text preview must never take precedence over the actual URL.
+    for path in [&paths[1], &paths[2]] {
+        let value = url(path).absoluteString().unwrap();
+        unsafe {
+            b.raw
+                .declareTypes_owner(&NSArray::from_retained_slice(&[ns(URL), ns(STRING)]), None);
+        }
+        assert!(b.raw.setString_forType(&value, &ns(URL)));
+        assert!(b.raw.setString_forType(&ns("Preview"), &ns(STRING)));
+        let count = b.raw.changeCount();
+        assert_eq!(b.poll(), Some(Input::Files(vec![path.clone()])));
+        assert_eq!(b.raw.changeCount(), count);
+        assert!(b.poll().is_none());
+    }
+    let web = ns("https://example.org/page");
+    unsafe {
+        b.raw
+            .declareTypes_owner(&NSArray::from_retained_slice(&[ns(URL), ns(STRING)]), None);
+    }
+    assert!(b.raw.setString_forType(&web, &ns(URL)));
+    assert!(b.raw.setString_forType(&web, &ns(STRING)));
+    assert_eq!(
+        b.poll(),
+        Some(Input::Ready(Payload::Text(web.to_string(), None)))
+    );
+    assert!(files(&b.raw).is_empty());
     let stale = b.request();
     let prepared = Prepared::new(payload.clone());
     b.raw.clearContents();
@@ -751,7 +855,7 @@ mod tests {
             .map(|url| file_item(&url.absoluteString().unwrap().to_string()))
             .collect::<Vec<_>>();
         let items = NSArray::from_retained_slice(&items);
-        let decoded = selection_paths(&items, true, || None).unwrap();
+        let decoded = selection_paths(&items, true, || None, || None).unwrap();
         assert_eq!(decoded, paths);
         let input = Input::Files(decoded);
         assert!(!input.may_be_image());
@@ -771,17 +875,62 @@ mod tests {
         ] {
             let second = file_item(invalid);
             let list = NSArray::from_slice(&[&*first, &*second]);
-            assert_eq!(selection_paths(&list, true, || None), Some(vec![]));
+            assert_eq!(selection_paths(&list, true, || None, || None), Some(vec![]));
         }
         for marker in PRIVATE_TYPES {
             let second = file_item("file:///tmp/private.mov");
             assert!(second.setString_forType(&ns("1"), &ns(marker)));
             let list = NSArray::from_slice(&[&*first, &*second]);
             assert_eq!(
-                selection_paths(&list, true, || panic!("private contents requested")),
+                selection_paths(
+                    &list,
+                    true,
+                    || panic!("private contents requested"),
+                    || panic!("native private read")
+                ),
                 Some(vec![])
             );
         }
+    }
+    #[test]
+    fn finder_file_urls_and_auxiliary_metadata_preserve_the_whole_selection() {
+        let first = NSPasteboardItem::new();
+        assert!(first.setString_forType(&ns("file:///tmp/My%20Video.mov"), &ns(URL)));
+        let meta = NSPasteboardItem::new();
+        assert!(meta.setString_forType(&ns("metadata"), &ns("com.apple.finder.node")));
+        let folder = file_item("file:///tmp/Folder/");
+        let items = NSArray::from_slice(&[&*first, &*meta, &*folder]);
+        let paths =
+            selection_paths(&items, true, || None, || panic!("no native read needed")).unwrap();
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from("/tmp/My Video.mov"),
+                PathBuf::from("/tmp/Folder")
+            ]
+        );
+    }
+    #[test]
+    fn late_files_do_not_shorten_or_reorder_a_selection() {
+        let first = file_item("file:///tmp/a");
+        let pending = NSPasteboardItem::new();
+        let last = file_item("file:///tmp/c");
+        let items = NSArray::from_slice(&[&*first, &*pending, &*last]);
+        let all = ["/tmp/a", "/tmp/b", "/tmp/c"].map(PathBuf::from);
+        assert_eq!(
+            selection_paths(&items, true, || None, || Some(all[..1].to_vec())),
+            None
+        );
+        assert_eq!(
+            selection_paths(&items, true, || None, || Some(all.to_vec())),
+            Some(all.to_vec())
+        );
+        let mut changed = all.to_vec();
+        changed.swap(1, 2);
+        assert_eq!(
+            selection_paths(&items, true, || None, || Some(changed)),
+            Some(vec![])
+        );
     }
     #[test]
     fn multiple_images_and_folders_with_image_suffix_are_file_selections() -> Result<()> {

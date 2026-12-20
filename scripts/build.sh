@@ -120,6 +120,18 @@ plist="$staged_app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleName $app_name" "$plist"
 /usr/libexec/PlistBuddy -c "Set :NSServices:0:NSMenuItem:default Add to $app_name Capture Shelf" "$plist"
 /usr/libexec/PlistBuddy -c "Set :NSServices:0:NSPortName $app_name" "$plist"
+/usr/libexec/PlistBuddy -c "Set :NSServices:1:NSMenuItem:default Copy to $app_name Clipboard" "$plist"
+/usr/libexec/PlistBuddy -c "Set :NSServices:1:NSPortName $app_name" "$plist"
+mkdir -p "$resources/zh-Hans.lproj" "$resources/en.lproj"
+cat > "$resources/en.lproj/ServicesMenu.strings" <<EOF
+"Copy to $app_name Clipboard" = "Copy to $app_name Clipboard";
+"Add to $app_name Capture Shelf" = "Add to $app_name Capture Shelf";
+EOF
+cat > "$resources/zh-Hans.lproj/ServicesMenu.strings" <<EOF
+"Copy to $app_name Clipboard" = "拷贝到 $app_name 剪贴板";
+"Add to $app_name Capture Shelf" = "添加到 $app_name 图片架";
+EOF
+/usr/bin/plutil -lint "$resources/zh-Hans.lproj/ServicesMenu.strings" "$resources/en.lproj/ServicesMenu.strings"
 /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $app_name" "$plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable pastes' "$plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build_number" "$plist"
