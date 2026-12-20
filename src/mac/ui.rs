@@ -110,6 +110,21 @@ define_class!(
     #[ivars=Fields]
     pub struct Canvas;
     unsafe impl NSObjectProtocol for Canvas {}
+    // Only the annotation field uses this delegate. Let the input method
+    // interpret a key before translating editing commands into canvas actions.
+    unsafe impl NSTextFieldDelegate for Canvas {}
+    unsafe impl NSControlTextEditingDelegate for Canvas {
+        #[unsafe(method(controlTextDidChange:))]
+        fn changed(&self, _notification: &NSNotification) {
+            if let Some(id @ Id::Editor(_))=self.identity() {
+                dispatch(Event::Press(id, Cmd::TextChanged));
+            }
+        }
+        #[unsafe(method(control:textView:doCommandBySelector:))]
+        fn text_command(&self, _control: &NSControl, text: &NSTextView, selector: objc2::runtime::Sel) -> bool {
+            self.route_text_command(text, selector)
+        }
+    }
     impl Canvas {
         #[unsafe(method(drawRect:))]
         fn draw(&self, _rect: NSRect) {
@@ -163,7 +178,12 @@ define_class!(
         }
         #[unsafe(method(performKeyEquivalent:))]
         fn shortcut(&self, e: &NSEvent) -> bool {
-            if matches!(
+            // The native field editor owns copy, paste, select-all and undo.
+            // In particular Cmd+C must never finish the entire screenshot.
+            if matches!(self.identity(),Some(Id::Editor(_))) && self.window().and_then(|w| w.firstResponder())
+                .is_some_and(|r| r.downcast_ref::<NSTextView>().is_some()) {
+                false
+            } else if matches!(
                 self.ivars().id,
                 Some(Id::Editor(_) | Id::Floating(_) | Id::Shelf | Id::Settings)
             ) && e.modifierFlags().contains(NSEventModifierFlags::Command)
@@ -232,6 +252,25 @@ define_class!(
     }
 );
 impl Canvas {
+    fn route_text_command(&self, text: &NSTextView, selector: objc2::runtime::Sel) -> bool {
+        let Some(id @ Id::Editor(_)) = self.identity() else {
+            return false;
+        };
+        if text.hasMarkedText() {
+            return false;
+        }
+        let cmd = if selector == sel!(insertNewline:)
+            || selector == sel!(insertNewlineIgnoringFieldEditor:)
+        {
+            Cmd::TextAccept
+        } else if selector == sel!(cancelOperation:) {
+            Cmd::TextCancel
+        } else {
+            return false;
+        };
+        dispatch(Event::Press(id, cmd));
+        true
+    }
     pub fn identity(&self) -> Option<Id> {
         self.ivars().id
     }
@@ -309,7 +348,10 @@ impl Canvas {
             if r.w <= 0.
                 || r.h <= 0.
                 || label.is_empty()
-                || matches!(cmd, Cmd::Noop | Cmd::Size(4) | Cmd::FocusSearch)
+                || matches!(
+                    cmd,
+                    Cmd::Noop | Cmd::Size(4) | Cmd::FocusSearch | Cmd::TextFocus
+                )
             {
                 continue;
             }

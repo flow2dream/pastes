@@ -186,21 +186,45 @@ impl Document {
         if text.trim().is_empty() {
             return;
         }
-        let old = self.marks.clone();
         let units: f64 = text
             .chars()
             .map(|c| if c.is_ascii() { 0.62 } else { 1.1 })
             .sum();
-        self.marks.push(Mark {
+        let bounds = rect(origin.x, origin.y, (units * height).max(height), height);
+        self.commit_text(None, bounds, text, self.color);
+    }
+    /// The UI owns the draft. Only a confirmed text operation changes the
+    /// document, and changing both the string and its style is one undo step.
+    pub fn commit_text(&mut self, index: Option<usize>, bounds: Rect, text: String, color: usize) {
+        if text.trim().is_empty()
+            || color >= COLORS.len()
+            || bounds.w <= 0.
+            || bounds.h <= 0.
+            || ![bounds.x, bounds.y, bounds.w, bounds.h]
+                .into_iter()
+                .all(f64::is_finite)
+            || index.is_some_and(|i| self.marks.get(i).is_none_or(|m| m.tool != Tool::Text))
+        {
+            return;
+        }
+        self.finish();
+        let old = self.marks.clone();
+        let mark = Mark {
             tool: Tool::Text,
-            start: origin,
-            end: origin + pt((units * height).max(height), height),
+            start: bounds.origin(),
+            end: pt(bounds.right(), bounds.top()),
             path: vec![],
-            color: self.color,
-            width: self.width,
+            color,
+            width: index.map_or(self.width, |i| self.marks[i].width),
             text,
-        });
-        self.selected = Some(self.marks.len() - 1);
+        };
+        if let Some(i) = index {
+            self.marks[i] = mark;
+        } else {
+            self.marks.push(mark);
+        }
+        self.selected = index.or(Some(self.marks.len() - 1));
+        self.color = color;
         self.checkpoint(old)
     }
     pub fn handle_at(&self, p: Point, tol: f64) -> Option<usize> {

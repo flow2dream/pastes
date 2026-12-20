@@ -667,6 +667,160 @@ fn make_image(w: f64, h: f64, color: Color, caption: &str) -> Result<Vec<u8>> {
     );
     editor::raster(b.size(), &s)
 }
+// Use real panel hit regions even in the isolated checks. A mock response to
+// a modal prompt would skip the exact field and key routing we need to test.
+fn annotation_click(a: &mut App, n: u64, point: Point, count: isize) -> Result<()> {
+    for (kind, ty) in [
+        (Mouse::Down, NSEventType::LeftMouseDown),
+        (Mouse::Up, NSEventType::LeftMouseUp),
+    ] {
+        let win = &a.editors[&n].win;
+        let event=NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            ty, np(point), NSEventModifierFlags::empty(), 0., win.panel.windowNumber(), None, 1, count, 1.,
+        ).unwrap();
+        a.event(Event::Mouse(Id::Editor(n), kind, point, event))?;
+    }
+    Ok(())
+}
+fn annotation_button(a: &mut App, n: u64, cmd: Cmd) -> Result<()> {
+    let point = check_action(&a.editors[&n].win, &cmd).center();
+    annotation_click(a, n, point, 1)
+}
+fn annotation_field(a: &App, n: u64) -> R<NSTextField> {
+    let win = &a.editors[&n].win;
+    let field = win
+        .view
+        .subviews()
+        .iter()
+        .find_map(|v| v.downcast::<NSTextField>().ok())
+        .expect("Visible native annotation field");
+    let frame = rr(field.frame());
+    assert!(!field.isHidden() && field.isEditable() && field.isSelectable());
+    assert!(field.delegate().is_some() && frame.w > 120. && frame.h >= 22.);
+    assert_eq!(
+        field.window().unwrap().windowNumber(),
+        win.panel.windowNumber()
+    );
+    assert!(
+        win.bounds().contains(frame.origin())
+            && win.bounds().contains(pt(frame.right(), frame.top()))
+    );
+    assert!(win.view.rect(&Cmd::Finish).is_none() && win.view.rect(&Cmd::Save).is_none());
+    for cmd in [
+        Cmd::TextCancel,
+        Cmd::TextAccept,
+        Cmd::TextSize(-2),
+        Cmd::TextSize(2),
+        Cmd::Swatch(7),
+    ] {
+        let r = check_action(win, &cmd);
+        assert_eq!(frame.clip(r).h * frame.clip(r).w, 0.);
+    }
+    field
+}
+fn write_annotation(a: &mut App, n: u64, text: &str) -> Result<()> {
+    let field = annotation_field(a, n);
+    if let Some(view) = field.currentEditor() {
+        view.setString(&ns(text));
+    } else {
+        field.setStringValue(&ns(text));
+    }
+    a.editor_command(n, Cmd::TextChanged)
+}
+fn check_text_editor(a: &mut App, n: u64, dir: &Path) -> Result<()> {
+    let e = &a.editors[&n];
+    let level = e.win.panel.level();
+    let board = a.board.raw.changeCount();
+    let selection = e.selection.unwrap();
+    let point = pt(selection.x + 64., selection.top() - 72.);
+    let before = e.output()?.0;
+    annotation_button(a, n, Cmd::Tool(5))?;
+    annotation_click(a, n, point, 1)?;
+    let field = annotation_field(a, n);
+    assert!(
+        NSApplication::sharedApplication(mt())
+            .modalWindow()
+            .is_none()
+    );
+    a.editors[&n].win.snapshot(&dir.join("text-empty.png"))?;
+    write_annotation(a, n, "中文标注 · Pastes")?;
+    annotation_button(a, n, Cmd::TextSize(2))?;
+    annotation_button(a, n, Cmd::Swatch(2))?;
+    a.editors[&n].win.snapshot(&dir.join("text-editing.png"))?;
+    assert_eq!(
+        a.editors[&n].output()?.0,
+        before,
+        "Draft leaked into export"
+    );
+    annotation_button(a, n, Cmd::TextAccept)?;
+    let e = &a.editors[&n];
+    assert!(field.window().is_none() && field.delegate().is_none());
+    assert_eq!(e.win.panel.level(), level);
+    assert_eq!(e.doc.tool, Tool::Select);
+    assert_eq!(e.doc.marks.len(), 1);
+    assert_eq!(e.doc.marks[0].text, "中文标注 · Pastes");
+    assert_eq!(e.doc.marks[0].color, 2);
+    let r = e.pixels.map_rect(e.doc.marks[0].bounds(), e.area);
+    assert!((r.h * 0.74 - 26.).abs() < 0.01);
+    let after = e.output()?.0;
+    assert_ne!(before, after);
+    pastes::atomic_write(&dir.join("text-export.png"), &after)?;
+    annotation_click(a, n, r.center(), 2)?;
+    annotation_button(a, n, Cmd::TextAccept)?;
+    assert_eq!(a.editors[&n].output()?.0, after);
+    annotation_click(a, n, r.center(), 2)?;
+    write_annotation(a, n, "取消修改")?;
+    annotation_button(a, n, Cmd::TextCancel)?;
+    assert_eq!(a.editors[&n].output()?.0, after);
+    annotation_click(a, n, r.center(), 2)?;
+    write_annotation(a, n, "修订文字")?;
+    a.editor_key(n, Binding { code: 36, mods: 0 })?;
+    assert_eq!(a.editors[&n].doc.marks.len(), 1);
+    assert_eq!(a.editors[&n].doc.marks[0].text, "修订文字");
+    a.editor_command(n, Cmd::Undo)?;
+    assert_eq!(a.editors[&n].output()?.0, after);
+    a.editor_command(n, Cmd::Undo)?;
+    assert_eq!(a.editors[&n].output()?.0, before);
+    annotation_button(a, n, Cmd::Tool(5))?;
+    annotation_click(a, n, pt(selection.right() - 10., selection.y + 14.), 1)?;
+    write_annotation(a, n, "边缘输入框")?;
+    a.editor_command(n, Cmd::TextSize(20))?;
+    a.editors[&n].win.snapshot(&dir.join("text-edge.png"))?;
+    a.editor_key(n, Binding { code: 53, mods: 0 })?;
+    let e = a.editors.get_mut(&n).unwrap();
+    assert_eq!(e.selection, Some(selection));
+    assert!(e.doc.marks.is_empty() && e.doc.can_redo());
+    assert_eq!(a.board.raw.changeCount(), board);
+    e.doc = Default::default();
+    e.render(&a.prefs);
+    // An outside click only confirms this draft. A second empty draft and a
+    // right click must not start a crop or exit the editor.
+    annotation_button(a, n, Cmd::Tool(5))?;
+    annotation_click(a, n, point, 1)?;
+    write_annotation(a, n, "Click outside")?;
+    annotation_click(a, n, pt(22., 45.), 1)?;
+    assert_eq!(a.editors[&n].doc.marks.len(), 1);
+    assert_eq!(a.editors[&n].selection, Some(selection));
+    annotation_button(a, n, Cmd::Tool(5))?;
+    annotation_click(a, n, pt(selection.right() - 20., selection.top() - 12.), 1)?;
+    annotation_button(a, n, Cmd::TextAccept)?;
+    assert_eq!(a.editors[&n].doc.marks.len(), 1);
+    annotation_button(a, n, Cmd::Tool(5))?;
+    annotation_click(a, n, point, 1)?;
+    let event = mouse_event(&a.editors[&n].win, NSEventType::RightMouseDown, point);
+    a.editor_input(n, Mouse::Right, point, &event)?;
+    let e = a.editors.get_mut(&n).unwrap();
+    assert_eq!(e.selection, Some(selection));
+    assert_eq!(e.win.panel.level(), level);
+    assert_eq!(e.doc.marks.len(), 1);
+    e.doc = Default::default();
+    e.render(&a.prefs);
+    println!(
+        "Inline text field, preview, confirm/cancel, re-edit, undo, output isolation and edges passed"
+    );
+    Ok(())
+}
+
 pub fn app(dir: &Path) -> Result<()> {
     let root = Temp(std::env::temp_dir().join(format!("Pastes-Checks-{}", pastes::id())));
     let mut a = App::start(runtime::Hub::create(), true, Some(root.0.join("data")))?;
@@ -799,6 +953,7 @@ pub fn app(dir: &Path) -> Result<()> {
         assert_eq!(a.editors[&n].doc.width, expected);
     }
     a.editor_command(n, Cmd::Size(1))?;
+    check_text_editor(&mut a, n, dir)?;
     let editor = a.editors.get_mut(&n).unwrap();
     assert_eq!(editor.output()?.0, png);
     let d = &mut editor.doc;
@@ -875,12 +1030,12 @@ pub fn app(dir: &Path) -> Result<()> {
     let f = *a.floats.keys().next().unwrap();
     a.float_command(f, Cmd::EditFloat)?;
     let e = *a.editors.keys().next().unwrap();
-    a.editors
-        .get_mut(&e)
-        .unwrap()
-        .doc
-        .add_text(pt(100., 100.), "Latest".into(), 44.);
-    a.editors[&e].render(&a.prefs);
+    let origin = a.editors[&e].area.center();
+    annotation_button(&mut a, e, Cmd::Tool(5))?;
+    annotation_click(&mut a, e, origin, 1)?;
+    write_annotation(&mut a, e, "Latest")?;
+    a.editor_key(e, Binding { code: 76, mods: 0 })?;
+    assert_eq!(a.editors[&e].doc.marks[0].text, "Latest");
     check_action(&a.editors[&e].win, &Cmd::Finish);
     a.editors[&e]
         .win
@@ -1001,12 +1156,18 @@ pub fn app(dir: &Path) -> Result<()> {
     let original_bytes = std::fs::read(&from)?;
     a.shelf_command(Cmd::Edit(old.id.clone()))?;
     let n = *a.editors.keys().next().unwrap();
-    a.editors
-        .get_mut(&n)
-        .unwrap()
-        .doc
-        .add_text(pt(50., 80.), "批注".into(), 26.);
-    a.editors[&n].render(&a.prefs);
+    let image_area = a.editors[&n].area;
+    let anchor = pt(
+        image_area.x + image_area.w * 0.16,
+        image_area.y + image_area.h * 0.78,
+    );
+    annotation_button(&mut a, n, Cmd::Tool(5))?;
+    annotation_click(&mut a, n, anchor, 1)?;
+    write_annotation(&mut a, n, "批注")?;
+    annotation_button(&mut a, n, Cmd::Swatch(7))?;
+    a.editors[&n].win.snapshot(&dir.join("shelf-text.png"))?;
+    annotation_button(&mut a, n, Cmd::TextAccept)?;
+    assert_eq!(a.editors[&n].doc.marks[0].text, "批注");
     check_action(&a.editors[&n].win, &Cmd::SaveCopy);
     check_action(&a.editors[&n].win, &Cmd::Save);
     a.editors[&n].win.snapshot(&dir.join("shelf-editor.png"))?;
@@ -1575,11 +1736,118 @@ fn check_history_paste(a: &mut App, sample: &'static str) {
                     assert_eq!(input.string().to_string(), "只复制");
                     println!("History click at caret, Return replacing selection, copy-only and outside-click cancellation passed");
                     dispatch(Event::Space);
-                    a.command(Id::History, Cmd::Quit).unwrap()
+                    check_text_keys(a).unwrap()
                 });
             });
         });
     });
+}
+/// No global events. Drive the actual AppKit field editor in a synthetic
+/// capture window, with the main run loop processing delegate callbacks.
+fn check_text_keys(a: &mut App) -> Result<()> {
+    assert!(a.prefs.isolated && !a.capturing);
+    let before = a.board.raw.changeCount();
+    let image = make_image(800., 500., BLUE, "Edit")?;
+    a.frozen(vec![capture::Frame {
+        rect: rect(0., 0., 800., 500.),
+        bitmap: board::decode(&image)?,
+    }])?;
+    let n = *a.editors.keys().next().unwrap();
+    let e = a.editors.get_mut(&n).unwrap();
+    e.selection = Some(rect(100., 135., 600., 330.));
+    e.render(&a.prefs);
+    let point = pt(236., 352.);
+    annotation_button(a, n, Cmd::Tool(5))?;
+    annotation_click(a, n, point, 1)?;
+    let field = annotation_field(a, n);
+    let text = field
+        .currentEditor()
+        .expect("Native annotation editor")
+        .downcast::<NSTextView>()
+        .unwrap();
+    assert!(
+        a.editors[&n]
+            .win
+            .panel
+            .firstResponder()
+            .is_some_and(|v| v.downcast_ref::<NSTextView>() == Some(&*text))
+    );
+    assert!(
+        NSApplication::sharedApplication(mt())
+            .modalWindow()
+            .is_none()
+    );
+    for (code, c) in [(8, "c"), (9, "v"), (7, "x"), (0, "a"), (6, "z")] {
+        let win = &a.editors[&n].win;
+        let event=NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown,NSPoint::ZERO,NSEventModifierFlags::Command,0.,win.panel.windowNumber(),None,&ns(c),&ns(c),false,code).unwrap();
+        assert!(
+            !win.view.performKeyEquivalent(&event),
+            "Canvas stole Command-{c}"
+        );
+    }
+    // Use the same UTF-16 ranges an input method would send to the field.
+    unsafe {
+        text.setMarkedText_selectedRange_replacementRange(
+            &ns("zhong"),
+            NSRange::new(5, 0),
+            NSRange::new(0, 0),
+        );
+        assert!(text.hasMarkedText());
+        let delegate = field.delegate().unwrap();
+        for command in [sel!(insertNewline:), sel!(cancelOperation:)] {
+            let handled: bool =
+                msg_send![&*delegate,control:&*field,textView:&*text,doCommandBySelector:command];
+            assert!(
+                !handled,
+                "An active composition belongs to the input method"
+            );
+        }
+        text.insertText_replacementRange(&ns("中文输入"), NSRange::new(0, 5));
+        assert!(!text.hasMarkedText());
+        // Dispatch on another run-loop turn, outside App::tick's mutable
+        // borrow. This also exercises immediate delegate teardown on Return.
+        let send = block2::RcBlock::new(move |_: std::ptr::NonNull<NSTimer>| {
+            NSTextInputClient::doCommandBySelector(&*text, sel!(insertNewline:));
+        });
+        let _ = NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.001, false, &send);
+    }
+    a.after(80, move |a| {
+        assert!(a.capturing);
+        let e = &a.editors[&n];
+        assert_eq!(e.doc.marks.len(), 1);
+        assert_eq!(e.doc.marks[0].text, "中文输入");
+        assert!(
+            e.win
+                .panel
+                .firstResponder()
+                .is_some_and(|v| v.downcast_ref::<ui::Canvas>().is_some())
+        );
+        annotation_button(a, n, Cmd::Tool(5)).unwrap();
+        annotation_click(a, n, pt(450., 300.), 1).unwrap();
+        let text = annotation_field(a, n)
+            .currentEditor()
+            .unwrap()
+            .downcast::<NSTextView>()
+            .unwrap();
+        unsafe {
+            text.insertText_replacementRange(&ns("Discard"), NSRange::new(0, 0));
+            NSTextInputClient::doCommandBySelector(&*text, sel!(cancelOperation:));
+        }
+        a.after(80, move |a| {
+            let e = &a.editors[&n];
+            assert!(a.capturing && e.doc.tool == Tool::Select);
+            assert_eq!(e.doc.marks.len(), 1);
+            assert_eq!(a.board.raw.changeCount(), before);
+            assert!(e.win.view.rect(&Cmd::Tool(5)).is_some());
+            println!(
+                "Native field focus, marked input, editing shortcuts, Return and Escape passed"
+            );
+            a.close_editors();
+            a.command(Id::History, Cmd::Quit).unwrap();
+        });
+    });
+    Ok(())
 }
 fn test_copy_service(a: &App) -> Result<()> {
     let base = a.folder.canonicalize()?;

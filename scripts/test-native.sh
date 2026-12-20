@@ -53,6 +53,6 @@ for preview in history history-four history-restored history-permission history-
         settings settings-en settings-small settings-allowed settings-contrast settings-shelf settings-about settings-keys \
         settings-recording about-en shortcuts zoom-log \
         shelf shelf-empty shelf-drop shelf-mixed shelf-files shelf-sources shelf-sources-en shelf-editor screenshot screenshot-start \
-        annotation-editor annotation-saving annotated floating floating-editor movie movie-floating; do
+        annotation-editor annotation-saving annotated text-empty text-editing text-edge text-export shelf-text floating floating-editor movie movie-floating; do
     test -s "$work/previews/$preview.png"
 done

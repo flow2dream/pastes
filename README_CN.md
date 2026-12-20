@@ -8,7 +8,7 @@ Rust 重写以 [v1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd
 
 **[下载正式版 Pastes 1.5.0（构建 17）](https://github.com/flow2dream/pastes/releases/download/v1.5.0/Pastes-1.5.0-arm64.dmg)** · Apple Silicon · macOS 26.0 及以上 · [SHA256SUMS](https://github.com/flow2dream/pastes/releases/download/v1.5.0/SHA256SUMS)
 
-**源码与试用版 1.6.0（构建 19）** 支持按需将视频、文件和文件夹加入图片架。单击文件记录只拷贝到剪贴板，文字和图片仍可直接粘贴。下方使用试用版和示例文件演示，已发布的 1.5.0 仍会自动粘贴文件。
+**源码与试用版 1.6.1（构建 20）** 将文字输入框放在标注画布内，修复输入框被遮挡、编辑器看似卡住的问题。视频、文件和文件夹可按需加入图片架。单击文件记录只拷贝到剪贴板，文字和图片仍可直接粘贴。下方使用试用版和示例文件演示，已发布的 1.5.0 仍会自动粘贴文件。
 
 <img src="docs/images/pastes-files.png" width="400" alt="按类别显示文件夹、视频、PDF、多选、音频和压缩包" />
 
@@ -30,14 +30,14 @@ Rust 重写以 [v1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd
 
 ### 正式版和试用版
 
-[从源码构建](#从源码构建)时，`make run` 会打开独立的 **Pastes Rust 1.6.0.app**。下表列出两者的默认快捷键和应用标识。
+[从源码构建](#从源码构建)时，`make run` 会打开独立的 **Pastes Rust 1.6.1.app**。下表列出两者的默认快捷键和应用标识。
 
 | 功能 | Pastes Rust 试用版 | Pastes 正式版 |
 | --- | --- | --- |
 | 剪贴板历史 | ⌘⌥⇧V | ⌘⇧V |
 | 顶部图片架 | ⌃⌥⇧T | ⌃⌥T |
 | 框选截图 | ⌃⌥⇧S | ⌃⌥S |
-| 应用标识 | `com.pastes.app.pastes.rust.trial.1.6.0` | `com.pastes.app.pastes` |
+| 应用标识 | `com.pastes.app.pastes.rust.trial.1.6.1` | `com.pastes.app.pastes` |
 | 偏好域 | `com.pastes.app.pastes.rust` | `com.pastes.app.pastes` |
 | 数据目录 | `com.pastes.app.pastes.dev` | `com.pastes.app.pastes` |
 | 更新检查 | 关闭 | Sparkle 2.10.1 |
@@ -46,7 +46,7 @@ Rust 重写以 [v1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd
 
 ### 开启单击粘贴
 
-1. 在历史面板底部点「启用自动粘贴」，在「系统设置 → 隐私与安全性 → 辅助功能」中允许 **Pastes**（试用版为 **Pastes Rust 1.6.0**）。也可以右键点菜单栏的 Pastes 图标打开「设置 → 通用」，点「自动粘贴」卡片。点「在访达中显示」可以定位当前运行的应用。
+1. 在历史面板底部点「启用自动粘贴」，在「系统设置 → 隐私与安全性 → 辅助功能」中允许 **Pastes**（试用版为 **Pastes Rust 1.6.1**）。也可以右键点菜单栏的 Pastes 图标打开「设置 → 通用」，点「自动粘贴」卡片。点「在访达中显示」可以定位当前运行的应用。
 2. 若 macOS 提示需要重新打开，请从菜单栏退出并打开同一份应用。确认「自动粘贴」卡片显示「已允许」。试用版沿用之前的试用历史、图片架和偏好设置。不同应用标识需要分别授权。
 3. 将光标放在一段文字中间，点菜单栏的 Pastes 图标打开历史，再单击一条文字记录。内容会插入光标处。如果有选中文字，就会替换选区。
 
@@ -71,7 +71,7 @@ Rust 重写以 [v1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd
 2. 打开 Pastes，按文件名、路径、扩展名或「视频」「文件夹」等类型搜索。单击或按回车将原件地址按选择顺序写回剪贴板。即使只搜到其中一个文件，也会拷贝整组。
 3. 在目标文件夹或能接收附件的应用里按 ⌘V。也可以先选好目标，再右键历史记录选「粘贴到原应用」。其他菜单项包括「复制路径」「在访达中显示」和「加入图片架」。
 
-访达的右键「服务」里还可以选 **「拷贝到 Pastes 剪贴板」**，将选区写入剪贴板和历史。试用版菜单带有 Pastes Rust 1.6.0 字样。若菜单未显示，可在「系统设置 → 键盘 → 键盘快捷键 → 服务」中查看文件和文件夹相关服务。菜单语言和位置由 macOS 决定。
+访达的右键「服务」里还可以选 **「拷贝到 Pastes 剪贴板」**，将选区写入剪贴板和历史。试用版菜单带有 Pastes Rust 1.6.1 字样。若菜单未显示，可在「系统设置 → 键盘 → 键盘快捷键 → 服务」中查看文件和文件夹相关服务。菜单语言和位置由 macOS 决定。
 
 文件记录在本机保存原路径、类型和复制时的大小，粘贴时取该路径下的当前内容。Pastes 不遍历文件夹，也不会为视频另存一份副本。固定记录不会备份原件。若有项目移走、删除或无法访问，Pastes 会停止整组粘贴并提示重新复制。删除记录不影响原文件。
 
@@ -99,7 +99,13 @@ Rust 重写以 [v1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd
 
 [查看示例导出的 PNG](docs/images/pastes-annotated.png) · [查看悬浮缩放提示](docs/images/pastes-floating.png)
 
+选中「文字」工具，点击图片或截图选区，在浮动输入框中输入一行文字。用减号、加号和色点调整字号和颜色。点「完成」、按回车或点击输入框所在卡片外的画布来确认。点「取消」或按 Esc 只放弃本次文字修改。中文选词时优先处理输入法。双击本次编辑中已添加的文字即可修改，确认后可用 ⌘Z 一次撤销。
+
+![文字标注输入框和实时预览](docs/images/pastes-text-editing.png)
+
 框选前冻结各个显示器。选区限制在起始显示器，拖动八个控制点或选区内部调整，空格选择当前屏幕，Esc 或右键取消。提供选择、矩形、椭圆、箭头、画笔、文字、颜色及线宽。支持删除、⌘Z 撤销和 ⇧⌘Z 重做。导出使用原始像素，不包含遮罩或选中框。
+
+确认或取消文字后，下面的快捷键作用于整张截图。
 
 | 完成方式 | 剪贴板 | 历史和图片架 | 其他结果 |
 | --- | --- | --- | --- |
@@ -148,10 +154,10 @@ make run
 | `make run` | 构建并打开 Pastes Rust 试用版 |
 | `make run-debug` | 打开独立的 Pastes Rust Debug 调试版 |
 | `make permissions` | 检查现有试用包的实际授权，不重新构建、不请求权限、不进行粘贴或截图 |
-| `make release` | 优化的 `build/Release/Pastes Rust 1.6.0.app` |
+| `make release` | 优化的 `build/Release/Pastes Rust 1.6.1.app` |
 | `make distribution` | `build/Distribution/Pastes.app`，下载并校验锁定的 Sparkle 压缩包 |
 | `make package-dev` | 压缩开发版应用，解压后验证签名，附带 SHA-256 文件 |
-| `make package` | `build/releases/v1.6.0/Pastes-1.6.0-arm64.dmg` 及 `SHA256SUMS` |
+| `make package` | `build/releases/v1.6.1/Pastes-1.6.1-arm64.dmg` 及 `SHA256SUMS` |
 | `make check` | Rust 格式和 Clippy 严格检查 |
 | `make test` | Rust 测试、应用签名和原生隔离测试，需要可用的图形会话 |
 

@@ -7,6 +7,8 @@ use pastes::{
     library::{Item, Target},
 };
 use std::time::{Duration, Instant};
+mod typing;
+use typing::Draft;
 #[derive(Clone)]
 pub enum Source {
     Shot,
@@ -31,6 +33,7 @@ pub struct Editor {
     pub selection: Option<Rect>,
     pub doc: Document,
     drag: Option<Drag>,
+    draft: Option<Draft>,
     hover: Option<(Cmd, Instant)>,
     hint: bool,
     pub busy: bool,
@@ -45,9 +48,19 @@ const ICONS: [&str; 6] = [
     "pencil.tip",
     "textformat",
 ];
-fn mark_scene(scene: &mut Scene, doc: &Document, source: Rect, dest: Rect, editing: bool) {
+fn mark_scene(
+    scene: &mut Scene,
+    doc: &Document,
+    source: Rect,
+    dest: Rect,
+    editing: bool,
+    replacing: Option<usize>,
+) {
     let scale = dest.w / source.w;
     for (i, m) in doc.marks.iter().enumerate() {
+        if replacing == Some(i) {
+            continue;
+        }
         let map = |p| source.map(p, dest);
         let r = source.map_rect(m.bounds(), dest);
         let a = map(m.start);
@@ -72,7 +85,7 @@ fn mark_scene(scene: &mut Scene, doc: &Document, source: Rect, dest: Rect, editi
             Tool::Text => scene.ops.push(draw::Paint::Annotation(
                 r,
                 m.text.clone(),
-                (r.h * 0.74).max(2.),
+                (r.h * typing::FONT_RATIO).max(2.),
                 c,
             )),
         }
@@ -157,6 +170,7 @@ impl Editor {
             selection,
             doc: Document::default(),
             drag: None,
+            draft: None,
             hover: None,
             hint: false,
             busy: false,
@@ -180,7 +194,7 @@ impl Editor {
         let pixels = rect(crop.x, self.pixels.h - crop.top(), crop.w, crop.h);
         let mut scene = Scene::default();
         scene.image(local, &im, 0.);
-        mark_scene(&mut scene, &self.doc, pixels, local, false);
+        mark_scene(&mut scene, &self.doc, pixels, local, false, None);
         let origin = self
             .pixels
             .map_rect(pixels, self.area)
@@ -205,7 +219,12 @@ impl Editor {
         }
         let l = |zh: &'static str, en: &'static str| p.l(zh, en);
         let mut dimensions = None;
-        let tip = if shot {
+        let tip = if self.doc.tool == Tool::Text {
+            l(
+                "点按图片添加文字   ·   双击文字可修改",
+                "Click to add text   ·   Double-click text to edit",
+            )
+        } else if shot {
             if self.selection.is_none() {
                 l(
                     "拖动框选截图   ·   空格选择整个屏幕   ·   Esc 取消",
@@ -243,7 +262,9 @@ impl Editor {
                 for x in sel.handles() {
                     s.tile(rect(0., 0., 9., 9.).at(x), 4.5, SUN, NAVY, 1.2)
                 }
-                if let Some(px) = crop(sel, self.area, self.pixels.size()) {
+                if self.draft.is_none()
+                    && let Some(px) = crop(sel, self.area, self.pixels.size())
+                {
                     let toolbar_above = sel.y < 117. && b.h - sel.top() > 118.;
                     let bottom = if toolbar_above {
                         sel.top() + 121.
@@ -264,8 +285,20 @@ impl Editor {
                 }
             }
             s.clip(sel, 0.);
-            mark_scene(&mut s, &self.doc, self.pixels, self.area, true);
+            mark_scene(
+                &mut s,
+                &self.doc,
+                self.pixels,
+                self.area,
+                self.draft.is_none(),
+                self.draft.as_ref().and_then(|d| d.index),
+            );
             s.pop();
+            if let Some(draft) = &self.draft {
+                self.draw_draft(&mut s, draft, sel, p, t);
+                self.win.view.set(s);
+                return;
+            }
             if sel.w >= 3.
                 && sel.h >= 3.
                 && !matches!(
@@ -332,6 +365,33 @@ impl Editor {
             )
         }
         self.win.view.set(s);
+    }
+    fn swatch(&self, s: &mut Scene, p: &Prefs, r: Rect, i: usize, selected: usize) {
+        let l = |zh: &'static str, en: &'static str| p.l(zh, en);
+        let d = (r.w - 9.).clamp(7., 20.);
+        let dot = rect(0., 0., d, d).at(r.center());
+        if i == selected {
+            s.oval(dot.inset(-3.2), SUN, 2.4);
+        } else if self
+            .hover
+            .as_ref()
+            .is_some_and(|(c, _)| c == &Cmd::Swatch(i))
+        {
+            s.oval(dot.inset(-3.2), WHITE.a(0.6), 1.3);
+        }
+        s.oval(dot, Color(COLORS[i], 1.), 0.);
+        s.oval(dot, WHITE.a(0.5), 0.8);
+        let name = [
+            l("红色", "Red"),
+            l("橙色", "Orange"),
+            l("黄色", "Yellow"),
+            l("绿色", "Green"),
+            l("蓝色", "Blue"),
+            l("紫色", "Purple"),
+            l("黑色", "Black"),
+            l("白色", "White"),
+        ][i];
+        s.hit(r, Cmd::Swatch(i), name)
     }
     fn toolbar(&self, s: &mut Scene, b: Rect, sel: Rect, p: &Prefs, t: Theme) {
         let l = |zh: &'static str, en: &'static str| p.l(zh, en);
@@ -492,32 +552,8 @@ impl Editor {
             );
             s.hit(r, Cmd::Size(i), format!("{width} px"))
         }
-        for (i, c) in COLORS.iter().enumerate() {
-            let r = cell_at(colors, i);
-            let d = (step - 9.).clamp(7., 20.);
-            let dot = rect(0., 0., d, d).at(r.center());
-            if i == self.doc.color {
-                s.oval(dot.inset(-3.2), SUN, 2.4);
-            } else if self
-                .hover
-                .as_ref()
-                .is_some_and(|(c, _)| c == &Cmd::Swatch(i))
-            {
-                s.oval(dot.inset(-3.2), WHITE.a(0.6), 1.3);
-            }
-            s.oval(dot, Color(*c, 1.), 0.);
-            s.oval(dot, WHITE.a(0.5), 0.8);
-            let name = [
-                l("红色", "Red"),
-                l("橙色", "Orange"),
-                l("黄色", "Yellow"),
-                l("绿色", "Green"),
-                l("蓝色", "Blue"),
-                l("紫色", "Purple"),
-                l("黑色", "Black"),
-                l("白色", "White"),
-            ][i];
-            s.hit(r, Cmd::Swatch(i), name)
+        for i in 0..COLORS.len() {
+            self.swatch(s, p, cell_at(colors, i), i, self.doc.color);
         }
         let track = rect(slider.x + 18., cy - 2.5, slider.w - 36., 5.);
         let x = track.x + track.w * (self.doc.width - 1.) / 39.;
@@ -667,6 +703,17 @@ impl App {
         let Some(e) = self.editors.get_mut(&n) else {
             return Ok(());
         };
+        if let Some(text) = &e.draft {
+            if text.composing() {
+                return Ok(());
+            }
+            let cmd = match (b.code, b.mods) {
+                (53, _) | (13, CMD) => Cmd::TextCancel,
+                (36 | 76, 0) => Cmd::TextAccept,
+                _ => return Ok(()),
+            };
+            return self.editor_command(n, cmd);
+        }
         if e.busy || e.drag.is_some() && b.code != 53 {
             return Ok(());
         }
@@ -699,8 +746,23 @@ impl App {
         };
         self.editor_command(n, c)
     }
-    pub fn editor_input(&mut self, n: u64, k: Mouse, p: Point, _event: &NSEvent) -> Result<()> {
+    pub fn editor_input(&mut self, n: u64, k: Mouse, p: Point, event: &NSEvent) -> Result<()> {
         if matches!(k, Mouse::Move | Mouse::Scroll) {
+            return Ok(());
+        }
+        // Resolve a draft on its own display before another display can reset
+        // the selection. The first outside click only finishes text editing.
+        if let Some((&owner, e)) = self.editors.iter_mut().find(|(_, e)| e.draft.is_some()) {
+            let cmd = if k == Mouse::Right {
+                Some(Cmd::TextCancel)
+            } else if owner != n {
+                (k == Mouse::Down).then_some(Cmd::TextAccept)
+            } else {
+                e.draft_mouse(k, p)
+            };
+            if let Some(cmd) = cmd {
+                self.editor_command(owner, cmd)?;
+            }
             return Ok(());
         }
         if k == Mouse::Down {
@@ -757,25 +819,17 @@ impl App {
             if let Some(sel) = e.selection
                 && sel.contains(p)
             {
-                if e.doc.tool == Tool::Text {
-                    let text = if self.prefs.isolated {
-                        Some("Pastes".into())
-                    } else {
-                        let result = system::input(
-                            &self.prefs,
-                            self.prefs.l("添加文字", "Add text"),
-                            "",
-                            NSScreenSaverWindowLevel + 1,
-                        );
-                        e.win.show(true);
-                        result
-                    };
-                    if let Some(text) = text {
-                        e.doc.add_text(pixel, text, 32. * scale);
-                        e.doc.tool = Tool::Select
+                if e.doc.tool == Tool::Text
+                    || (e.doc.tool == Tool::Select && event.clickCount() >= 2)
+                {
+                    let index = e
+                        .doc
+                        .hit(pixel, 2. * scale)
+                        .filter(|&i| e.doc.marks[i].tool == Tool::Text);
+                    if e.doc.tool == Tool::Text || index.is_some() {
+                        e.begin_text(point, index, &self.prefs);
+                        return Ok(());
                     }
-                    e.render(&self.prefs);
-                    return Ok(());
                 }
                 if e.doc.begin(pixel, 7. * scale) {
                     e.drag = Some(Drag::Mark)
@@ -834,7 +888,10 @@ impl App {
             if hide {
                 e.win.hide()
             } else if !self.prefs.isolated {
-                e.win.show(e.selection.is_some())
+                e.win.show(e.selection.is_some());
+                if let Some(text) = e.draft.as_ref() {
+                    text.focus(&e.win);
+                }
             }
         }
     }
@@ -858,6 +915,10 @@ impl App {
             return Ok(());
         };
         if e.busy {
+            return Ok(());
+        }
+        if e.draft.is_some() {
+            e.draft_action(cmd, &self.prefs);
             return Ok(());
         }
         match cmd {

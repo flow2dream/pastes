@@ -398,6 +398,46 @@ fn annotation_has_one_undo_per_gesture_and_new_edits_clear_redo() {
     assert_eq!(d.marks[1].text, "保留文字");
 }
 #[test]
+fn text_revision_is_a_single_undo_step_and_preserves_stacking() {
+    let mut d = square();
+    let frame = rect(127., 52., 225., 44.);
+    d.commit_text(None, frame, "文字 🦆".into(), 3);
+    d.commit_text(None, rect(10., 60., 36., 18.), "Top".into(), 0);
+    let original = d.marks.clone();
+    let revision = rect(128., 51., 297., 52.);
+    d.commit_text(Some(1), revision, "已修改".into(), 7);
+    assert_eq!(d.marks.len(), 3);
+    assert_eq!(d.marks[1].text, "已修改");
+    assert_eq!(d.marks[1].bounds(), revision);
+    assert_eq!(d.marks[1].color, 7);
+    assert_eq!(d.marks[2], original[2]);
+    assert_eq!(d.selected, Some(1));
+    let changed = d.marks.clone();
+    d.undo();
+    assert_eq!(d.marks, original);
+    d.redo();
+    assert_eq!(d.marks, changed);
+}
+#[test]
+fn invalid_text_edits_leave_shapes_and_redo_untouched() {
+    let mut d = square();
+    let r = rect(28., 12., 300., 30.);
+    d.commit_text(None, r, "First".into(), 0);
+    d.commit_text(Some(1), r, "Second".into(), 1);
+    d.undo();
+    let old = d.marks.clone();
+    d.commit_text(Some(0), r, "This is a rectangle".into(), 2);
+    d.commit_text(Some(12), r, "Missing label".into(), 2);
+    d.commit_text(Some(1), r, "  \t ".into(), 2);
+    d.commit_text(None, r, " ".into(), 2);
+    d.commit_text(None, r, "Bad color".into(), 80);
+    d.commit_text(None, rect(f64::NAN, 0., 1., 1.), "Bad frame".into(), 2);
+    assert_eq!(d.marks, old);
+    assert!(d.can_redo());
+    d.redo();
+    assert_eq!(d.marks[1].text, "Second");
+}
+#[test]
 fn annotation_cancellation_and_continuous_style_changes() {
     let mut d = square();
     let before = d.marks.clone();

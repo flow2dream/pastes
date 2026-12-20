@@ -8,7 +8,7 @@ The Rust rewrite is based on [Pastes 1.2.1](https://github.com/flow2dream/pastes
 
 **[Download the stable release, Pastes 1.5.0 (build 17)](https://github.com/flow2dream/pastes/releases/download/v1.5.0/Pastes-1.5.0-arm64.dmg)** · Apple Silicon · macOS 26.0 or later · [SHA256SUMS](https://github.com/flow2dream/pastes/releases/download/v1.5.0/SHA256SUMS)
 
-**Source and trial version 1.6.0 (build 19)** adds optional shelf collection for videos, files and folders. Clicking a file row copies the selection to the clipboard. Text and images still paste at the cursor. The screenshots use sample data in the trial. The published 1.5.0 release still pastes files on click.
+**Source and trial version 1.6.1 (build 20)** fixes a hidden text prompt that could block the editor. Shelf collection for videos, files and folders remains optional. Clicking a file row copies the selection to the clipboard. Text and images still paste at the cursor. The screenshots use sample data in the trial. The published 1.5.0 release still pastes files on click.
 
 <img src="docs/images/pastes-files.png" width="400" alt="Files, folders, video, PDF, audio, archive and a grouped selection" />
 
@@ -30,14 +30,14 @@ To **upgrade to 1.5.0**, download the DMG from [GitHub Releases](https://github.
 
 ### Production and trial builds
 
-Following the [build instructions](#build-and-test) with `make run` opens **Pastes Rust 1.6.0.app**, a separate trial build. The table lists the default shortcuts and identifiers for each build.
+Following the [build instructions](#build-and-test) with `make run` opens **Pastes Rust 1.6.1.app**, a separate trial build. The table lists the default shortcuts and identifiers for each build.
 
 | Action | Pastes Rust trial | Pastes production |
 | --- | --- | --- |
 | History | ⌘⌥⇧V | ⌘⇧V |
 | Shelf | ⌃⌥⇧T | ⌃⌥T |
 | Screenshot | ⌃⌥⇧S | ⌃⌥S |
-| Bundle ID | `com.pastes.app.pastes.rust.trial.1.6.0` | `com.pastes.app.pastes` |
+| Bundle ID | `com.pastes.app.pastes.rust.trial.1.6.1` | `com.pastes.app.pastes` |
 | Preferences | `com.pastes.app.pastes.rust` | `com.pastes.app.pastes` |
 | Data directory | `com.pastes.app.pastes.dev` | `com.pastes.app.pastes` |
 | Software updates | Disabled | Sparkle 2.10.1 |
@@ -46,7 +46,7 @@ Both apps use the system clipboard. Their histories, media, preferences and perm
 
 ### Enable one-click paste
 
-Click **Enable auto-paste** at the bottom of history, then allow **Pastes** (or **Pastes Rust 1.6.0** for the trial) under Privacy & Security → Accessibility. If macOS asks, quit and reopen this version. Right-click the Pastes menu bar icon and open Settings → General. Auto-paste and Screen capture show their respective permissions. Show in Finder locates the running build. Screen Recording is a separate permission used for screenshots. Each versioned trial has its own privacy entry and keeps the earlier trial’s data and preferences. Rebuilding an ad hoc signed app may invalidate its grants.
+Click **Enable auto-paste** at the bottom of history, then allow **Pastes** (or **Pastes Rust 1.6.1** for the trial) under Privacy & Security → Accessibility. If macOS asks, quit and reopen this version. Right-click the Pastes menu bar icon and open Settings → General. Auto-paste and Screen capture show their respective permissions. Show in Finder locates the running build. Screen Recording is a separate permission used for screenshots. Each versioned trial has its own privacy entry and keeps the earlier trial’s data and preferences. Rebuilding an ad hoc signed app may invalidate its grants.
 
 The debug app is named **Pastes Rust Debug**. Its bundle identifier, preferences and data directory use `com.pastes.app.pastes.rust.debug`.
 
@@ -64,7 +64,7 @@ Plain text, RTF, clipboard pixels and Finder image files are supported. File URL
 2. Search Pastes by name, extension, path or type. Click a file row or press Return on the first result to copy the entire selection in order, even if only one file matched the search.
 3. Press ⌘V at the destination, or right-click the row and choose **Paste into previous app**. You can also copy paths, show originals in Finder or add them to the shelf.
 
-Finder’s Services menu includes **Copy to Pastes Clipboard** to send the selection to both the clipboard and history. The trial service name includes “Pastes Rust 1.6.0”. Service visibility is managed in System Settings → Keyboard → Keyboard Shortcuts → Services.
+Finder’s Services menu includes **Copy to Pastes Clipboard** to send the selection to both the clipboard and history. The trial service name includes “Pastes Rust 1.6.1”. Service visibility is managed in System Settings → Keyboard → Keyboard Shortcuts → Services.
 
 File records store local paths, types and file sizes at copy time. Pasting uses the current contents at those paths. Pastes does not traverse directories or duplicate video files. Pinning a record does not back up the originals. When a source is missing or inaccessible, Pastes cancels the entire paste and prompts you to copy again. Deleting history leaves the originals intact.
 
@@ -90,7 +90,13 @@ In Settings → Shelf, **Collect copied videos** and **Collect copied files and 
 
 ![Screenshot annotation tools on a synthetic 2x display](docs/images/pastes-annotation-editor.png)
 
+Choose **Text**, click inside the image or crop, and type one line. Adjust the size and color in the floating controls. Press Return, click Done or click outside the card to place the text. Escape or Cancel discards only the current text edit. The input method handles marked text first. Double-click an annotation during the same editing session to revise it. A single ⌘Z undoes the revision.
+
+![Text field and live annotation preview](docs/images/pastes-text-editing.png)
+
 Displays are frozen before the selection overlays appear. Drag within one display. Adjust the edges and corners, drag the selection or press Space to select that display. Draw rectangles, ellipses, arrows and pen strokes or add text. Use the pointer to move or resize marks. Change color and stroke width, delete marks, undo with ⌘Z and redo with ⇧⌘Z. Esc or right-click cancels.
+
+Once text editing ends, the following commands apply to the capture.
 
 | Command | Result |
 | --- | --- |
@@ -138,10 +144,10 @@ make run
 | `make run` | Build and open the optimized Pastes Rust trial |
 | `make run-debug` | Run Pastes Rust Debug with its own identity |
 | `make permissions` | Check the existing trial through LaunchServices without rebuilding, prompting, pasting or capturing |
-| `make release` | Optimized `build/Release/Pastes Rust 1.6.0.app` |
+| `make release` | Optimized `build/Release/Pastes Rust 1.6.1.app` |
 | `make distribution` | `build/Distribution/Pastes.app` with verified Sparkle framework |
 | `make package-dev` | Signed development ZIP, re-extracted for verification, plus SHA-256 file |
-| `make package` | arm64 DMG and `SHA256SUMS` under `build/releases/v1.6.0/` |
+| `make package` | arm64 DMG and `SHA256SUMS` under `build/releases/v1.6.1/` |
 | `make check` | Formatting and Clippy with warnings as errors |
 | `make test-core` | Rust tests and offline validator tests |
 | `make test-native` | Development bundle, signatures, native event loop and isolated fixtures |
