@@ -40,10 +40,11 @@
 ## 面板圆角
 
 - [历史、设置、视频和缩放日志窗口](../src/mac/ui.rs)使用内侧描边。[玻璃层与内容层](../src/mac/glass.rs)共用半径 26 点的圆角裁剪。玻璃向内收 1 点，半径减至 25 点。[描边和内高光](../src/mac/panels/style.rs)沿同一圆心绘制，搜索改变高度或切换实色后仍对齐。
-- 源码构建的试用版使用 `com.pastes.app.pastes.rust.trial.1.5.0`。它沿用之前的试用数据目录。首次使用时按需为它授予辅助功能和屏幕录制权限。
+- 源码构建的试用版使用 `com.pastes.app.pastes.rust.trial.1.5.1`。它沿用之前的试用数据目录。首次使用时按需为它授予辅助功能和屏幕录制权限。
 
 ## 历史和设置面板
 
+- 1.5.1（构建 18）将设置窗口调整到普通层级，避免遮挡 Sparkle 的更新进度和结果窗口。历史面板和悬浮图片仍保持置顶。
 - [历史窗口](../src/mac/panels.rs)和[设置窗口](../src/mac/panels/settings.rs)共用[浅色和深色配色](../src/mac/panels/style.rs)及整窗磨砂底层。列表按固定状态分组，行间使用细分隔线。打开「实色面板」时隐藏背景效果层，面板底色完全不透明。系统的降低透明度和增强对比度设置优先。
 - 显示前先计算内容高度，过滤时尽量固定搜索框的屏幕位置。同一分组内四条单行记录共 440 点，其中一条换为两行时共 459 点。空状态占 314 点，单条单行记录占 260 点。最多 636 点，同时受屏幕可用高度限制。长列表按行高累计偏移二分查找可见范围。[查看白底上的四条记录](images/pastes-four.png)。
 - 「实色面板」使用本地偏好 `solidPanels`，默认关闭。
@@ -75,7 +76,7 @@
 [授权检查脚本](../scripts/check-permissions.sh)通过 LaunchServices 在指定应用包中执行只读检查，同时验证返回的绝对路径和应用标识。使用 `make permissions` 检查已构建的试用版，也可以执行以下命令。
 
 ```sh
-./scripts/check-permissions.sh 'build/Release/Pastes Rust 1.5.0.app'
+./scripts/check-permissions.sh 'build/Release/Pastes Rust 1.5.1.app'
 ./scripts/check-permissions.sh 'build/Debug/Pastes Rust Debug.app'
 ```
 
@@ -135,9 +136,9 @@ make check
 make test
 make package-dev
 make package
-./scripts/test-native.sh 'build/Release/Pastes Rust 1.5.0.app'
+./scripts/test-native.sh 'build/Release/Pastes Rust 1.5.1.app'
 ./scripts/test-native.sh build/Distribution/Pastes.app
-'build/Release/Pastes Rust 1.5.0.app/Contents/MacOS/pastes' --self-test "$(mktemp -d)"
+'build/Release/Pastes Rust 1.5.1.app/Contents/MacOS/pastes' --self-test "$(mktemp -d)"
 ```
 
 ## 仍需人工验收
@@ -150,6 +151,7 @@ make package
 4. **悬浮与文件**。实测触控板捏合、选中和取消、右键关闭、编辑挂回、Finder 复制及移动、拖到废纸篓、登录服务和截图目录授权。
 5. **文件组**。在访达复制一个文件夹、一份文档和一个视频。在另一文件夹中打开历史，按第三项文件名搜索并单击，确认得到整个选区。测试右键「复制全部路径」「在访达中显示」及断开外置卷后取消粘贴。
 6. **视频与发布**。检查真实媒体文件播放与 AVKit 裁剪手柄。通过 Sparkle 分发前需单独验证更新签名和升级、回滚流程。Developer ID 签名及公证尚未完成。
+7. **检查更新**。在内置 Sparkle 的版本中，打开「设置 → 关于 → 检查更新」。确认检查进度、发现新版、已经是最新版本和检查失败的提示都显示在设置前方。关闭提示后应能继续在原页面操作，再次检查时窗口顺序保持正确。
 
 ## 可见差异
 

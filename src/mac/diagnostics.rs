@@ -280,6 +280,11 @@ fn check_controls(dir: &Path) -> Result<()> {
     let mut p = Prefs::load(true);
     let mut h = panels::HistoryPanel::new();
     let mut settings = panels::Settings::new();
+    // Check the actual AppKit properties without starting a network update.
+    assert_eq!(settings.win.panel.level(), NSNormalWindowLevel);
+    assert!(!settings.win.panel.isFloatingPanel());
+    assert!(h.win.panel.isFloatingPanel());
+    assert!(h.win.panel.level() > settings.win.panel.level());
     let empty = Snapshot::default();
     let thumbs = panels::Thumbs::default();
     h.render(&p, &empty, &thumbs, "");

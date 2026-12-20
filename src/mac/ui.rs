@@ -418,7 +418,9 @@ impl Window {
         panel.setHasShadow(shadow);
         panel.setHidesOnDeactivate(false);
         panel.setCanHide(false);
-        panel.setFloatingPanel(true);
+        // Sparkle's progress and available-update windows use the normal level.
+        // A floating Settings panel can cover them even when they are key.
+        panel.setFloatingPanel(id != Id::Settings);
         // Clicking a history row must not take the keyboard from the destination.
         // The native search field requests it when the user edits the query.
         panel.setBecomesKeyOnlyIfNeeded(!matches!(id, Id::Settings | Id::Editor(_)));
@@ -428,7 +430,7 @@ impl Window {
             Id::Shelf => NSStatusWindowLevel + 1,
             Id::Preview | Id::Flight(_) => NSStatusWindowLevel + 2,
             Id::Editor(_) => NSScreenSaverWindowLevel,
-            Id::Settings => NSFloatingWindowLevel,
+            Id::Settings => NSNormalWindowLevel,
             _ => NSFloatingWindowLevel + 1,
         });
         let mut flags = NSWindowCollectionBehavior::FullScreenAuxiliary;

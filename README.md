@@ -30,14 +30,14 @@ To **upgrade to 1.5.0**, download the DMG from [GitHub Releases](https://github.
 
 ### Production and trial builds
 
-Following the [build instructions](#build-and-test) with `make run` opens **Pastes Rust 1.5.0.app**, a separate trial build. The table lists the default shortcuts and identifiers for each build.
+Following the [build instructions](#build-and-test) with `make run` opens **Pastes Rust 1.5.1.app**, a separate trial build. The table lists the default shortcuts and identifiers for each build.
 
 | Action | Pastes Rust trial | Pastes production |
 | --- | --- | --- |
 | History | ⌘⌥⇧V | ⌘⇧V |
 | Shelf | ⌃⌥⇧T | ⌃⌥T |
 | Screenshot | ⌃⌥⇧S | ⌃⌥S |
-| Bundle ID | `com.pastes.app.pastes.rust.trial.1.5.0` | `com.pastes.app.pastes` |
+| Bundle ID | `com.pastes.app.pastes.rust.trial.1.5.1` | `com.pastes.app.pastes` |
 | Preferences | `com.pastes.app.pastes.rust` | `com.pastes.app.pastes` |
 | Data directory | `com.pastes.app.pastes.dev` | `com.pastes.app.pastes` |
 | Software updates | Disabled | Sparkle 2.10.1 |
@@ -46,7 +46,7 @@ Both apps use the system clipboard. Their histories, media, preferences and perm
 
 ### Enable one-click paste
 
-Click **Enable auto-paste** at the bottom of history, then allow **Pastes** (or **Pastes Rust 1.5.0** for the trial) under Privacy & Security → Accessibility. If macOS asks, quit and reopen this version. Right-click the Pastes menu bar icon and open Settings → General. Auto-paste and Screen capture show their respective permissions. Show in Finder locates the running build. Screen Recording is a separate permission used for screenshots. Each versioned trial has its own privacy entry and keeps the earlier trial’s data and preferences. Rebuilding an ad hoc signed app may invalidate its grants.
+Click **Enable auto-paste** at the bottom of history, then allow **Pastes** (or **Pastes Rust 1.5.1** for the trial) under Privacy & Security → Accessibility. If macOS asks, quit and reopen this version. Right-click the Pastes menu bar icon and open Settings → General. Auto-paste and Screen capture show their respective permissions. Show in Finder locates the running build. Screen Recording is a separate permission used for screenshots. Each versioned trial has its own privacy entry and keeps the earlier trial’s data and preferences. Rebuilding an ad hoc signed app may invalidate its grants.
 
 The debug app is named **Pastes Rust Debug**. Its bundle identifier, preferences and data directory use `com.pastes.app.pastes.rust.debug`.
 
@@ -72,7 +72,7 @@ One decodable image still follows the image history and shelf preferences. Multi
 
 ![Pastes shelf with synthetic media](docs/images/pastes-shelf.png)
 
-Enable the shelf in Settings → Shelf. Reveal it with the keyboard or menu bar. Hovering over the top edge alone never opens it. Add items by copying images, dropping files, selecting Import, or using the **Add to Pastes Capture Shelf** Finder service. The trial service includes “Pastes Rust 1.5.0” in its name. Service imports are pinned.
+Enable the shelf in Settings → Shelf. Reveal it with the keyboard or menu bar. Hovering over the top edge alone never opens it. Add items by copying images, dropping files, selecting Import, or using the **Add to Pastes Capture Shelf** Finder service. The trial service includes “Pastes Rust 1.5.1” in its name. Service imports are pinned.
 
 - Hover over an image to preview. Click to copy, double-click to open, long-press to edit, or right-click for more actions. Delete removes the selected card. Use ⌘Z to undo a single removal or an entire left/right batch, including pinned items. Esc dismisses the shelf.
 - Dragging out supplies a disposable file copy. Moving that copy in Finder or sending it to Trash removes the corresponding shelf item. Purge removed files to free their disk space permanently. Imported originals and clipboard history remain independent.
@@ -131,10 +131,10 @@ make run
 | `make run` | Build and open the optimized Pastes Rust trial |
 | `make run-debug` | Run Pastes Rust Debug with its own identity |
 | `make permissions` | Check the existing trial through LaunchServices without rebuilding, prompting, pasting or capturing |
-| `make release` | Optimized `build/Release/Pastes Rust 1.5.0.app` |
+| `make release` | Optimized `build/Release/Pastes Rust 1.5.1.app` |
 | `make distribution` | `build/Distribution/Pastes.app` with verified Sparkle framework |
 | `make package-dev` | Signed development ZIP, re-extracted for verification, plus SHA-256 file |
-| `make package` | arm64 DMG and `SHA256SUMS` under `build/releases/v1.5.0/` |
+| `make package` | arm64 DMG and `SHA256SUMS` under `build/releases/v1.5.1/` |
 | `make check` | Formatting and Clippy with warnings as errors |
 | `make test-core` | Rust tests and offline validator tests |
 | `make test-native` | Development bundle, signatures, native event loop and isolated fixtures |
