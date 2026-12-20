@@ -6,6 +6,29 @@
         <description>Most recent changes with links to updates.</description>
         <language>en</language>
         <item>
+            <title>Version 1.5.0</title>
+            <description><![CDATA[
+                <h3>Pastes 1.5.0</h3>
+                <ul>
+                    <li>剪贴板历史支持访达中的文件、文件夹、视频、音频和压缩包。一次复制多个项目，单击一条记录即可按原顺序粘贴整组。</li>
+                    <li>按文件名、路径、扩展名或类型搜索。右键可复制路径，或在访达中显示原件。文件记录使用原路径，移动或重命名后请重新复制。</li>
+                    <li>小黄鸭主题覆盖历史、设置、截图标注、图片架和悬浮窗口。设置分为通用、图片架、快捷键和关于四页。</li>
+                </ul>
+                <p>更新前请保存临时截图和编辑。正式版会沿用原有的剪贴板历史、图片架和偏好设置。需要 Apple Silicon 和 macOS 26.0 或更高版本。应用沿用 1.3.1 的 Apple Development 证书，尚未进行 Developer ID 公证。</p>
+                <p>Copy files, folders and videos from Finder, search by name or type, and paste the whole selection in order. File records refer to the original paths. The new duck theme extends to history, settings and capture tools. Save pending edits before updating. Requires Apple Silicon and macOS 26.0 or later.</p>
+            ]]></description>
+            <pubDate>Sun, 20 Dec 2026 20:10:54 +0800</pubDate>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <enclosure
+                url="https://github.com/flow2dream/pastes/releases/download/v1.5.0/Pastes-1.5.0-arm64.dmg"
+                sparkle:version="17"
+                sparkle:shortVersionString="1.5.0"
+                length="3832302"
+                type="application/octet-stream"
+                sparkle:edSignature="9eoXDgtFQFkiroO+EPQ2kNIG7JPzkGDULY8esQ1zJpzUWoEnGNZ/S83zkzMvnqE6UlstHsuxt9YcMKRaYLceBA=="
+            />
+        </item>
+        <item>
             <title>Version 1.3.0</title>
             <description><![CDATA[
                 <h3>Pastes v1.3.0</h3>
