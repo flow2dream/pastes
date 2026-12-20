@@ -7,7 +7,7 @@ use std::cell::RefCell;
 pub struct Color(pub u32, pub f64);
 pub const WHITE: Color = Color(0xffffff, 1.);
 pub const BLACK: Color = Color(0, 1.);
-pub const BLUE: Color = Color(0x006dea, 1.);
+pub const BLUE: Color = Color(0x235de3, 1.);
 pub const RED: Color = Color(0xd6312d, 1.);
 impl Color {
     pub fn a(self, a: f64) -> Self {
@@ -18,16 +18,14 @@ impl Color {
         NSColor::colorWithSRGBRed_green_blue_alpha(c(16), c(8), c(0), self.1)
     }
 }
-pub const PANEL_RADIUS: f64 = 35.;
-pub const INDIGO: Color = Color(0x605cf4, 1.);
-pub const TEAL: Color = Color(0x007f75, 1.);
+pub const INDIGO: Color = Color(0x7041cf, 1.);
+pub const TEAL: Color = Color(0x007761, 1.);
 #[derive(Clone, Copy, PartialEq)]
 pub struct Theme {
     pub dark: bool,
     pub contrast: bool,
     pub solid: bool,
     pub scroll: Color,
-    pub bg: Color,
     pub card: Color,
     pub secondary: Color,
     pub hud: Color,
@@ -51,60 +49,46 @@ impl Theme {
             } else {
                 choose(BLACK.a(0.50), WHITE.a(0.57))
             },
-            bg: choose(Color(0xe6e6e5, 1.), Color(0x17181e, 1.)),
             card: if contrast {
-                Color(0x2c3036, 1.)
+                Color(0x0c1730, 1.)
             } else if solid {
-                choose(Color(0x636870, 1.), Color(0x383a41, 1.))
+                choose(Color(0x364767, 1.), Color(0x1a2848, 1.))
             } else {
                 // Text sits on top of both this tint and the native material.
                 // Keep a dark tint in light mode too, including inactive panels.
-                choose(Color(0x071425, 0.49), Color(0x060f1e, 0.53))
+                choose(Color(0x132647, 0.72), Color(0x0d1933, 0.79))
             },
             secondary: WHITE.a(if contrast { 1. } else { 0.98 }),
-            hud: Color(0x242932, if solid { 1. } else { 0.78 }),
+            hud: Color(0x122447, if solid { 1. } else { 0.89 }),
         }
     }
     pub fn primary(self) -> Color {
-        Color(0x0062d5, if self.solid { 1. } else { 0.94 })
+        Color(0x214eda, if self.solid { 1. } else { 0.97 })
     }
     pub fn badge(self) -> Color {
         if self.solid {
             self.card
         } else {
-            Color(0x09182e, if self.dark { 0.60 } else { 0.56 })
+            Color(0x0f2042, if self.dark { 0.81 } else { 0.75 })
         }
     }
     pub fn control(self, hover: bool) -> Color {
         if !hover {
             self.card
         } else if self.solid {
-            Color(0x263b57, 1.)
+            Color(0x193986, 1.)
         } else if self.dark {
-            Color(0x032a54, 0.71)
+            Color(0x153580, 0.86)
         } else {
-            Color(0x002954, 0.67)
+            Color(0x103787, 0.81)
         }
-    }
-    pub fn panel(self, scene: &mut Scene, bounds: Rect) {
-        // Leave the gaps lightly tinted. Only the controls need the stronger
-        // contrast above. The accessibility fallback needs no backdrop.
-        let c = if self.solid {
-            self.bg
-        } else {
-            Color(0x0d2948, if self.dark { 0.085 } else { 0.035 })
-        };
-        scene.ops.push(Paint::Glass(
-            bounds.inset(0.65),
-            PANEL_RADIUS,
-            c,
-            NSGlassEffectViewStyle::Clear,
-        ));
     }
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Align {
     Left,
+    /// Left aligned, preserving the filename suffix when space is tight.
+    Filename,
     Center,
     Right,
 }
@@ -112,6 +96,7 @@ pub enum Paint {
     Box(Rect, f64, Color, Option<(Color, f64)>),
     Glass(Rect, f64, Color, NSGlassEffectViewStyle),
     Gradient(Rect, f64, Color, Color, f64),
+    Halo(Point, f64, Color),
     Oval(Rect, Color, f64),
     Path(Vec<Point>, Color, f64),
     Label(Rect, String, f64, f64, Color, Align),
@@ -136,6 +121,9 @@ impl Scene {
             tint,
             NSGlassEffectViewStyle::Regular,
         ));
+    }
+    pub fn halo(&mut self, center: Point, radius: f64, c: Color) {
+        self.ops.push(Paint::Halo(center, radius, c));
     }
     pub fn gradient(&mut self, r: Rect, radius: f64, start: Color, end: Color, angle: f64) {
         self.ops.push(Paint::Gradient(r, radius, start, end, angle));
@@ -268,22 +256,30 @@ fn label(r: Rect, s: &str, size: f64, weight: f64, color: Color, a: Align, inter
         let mut sz = line.sizeWithAttributes(Some(&attrs));
         if sz.width > r.w + 0.5 {
             let indices: Vec<_> = s.char_indices().map(|(i, _)| i).collect();
+            let truncated = |keep: usize| {
+                let tail = if a == Align::Filename { keep / 2 } else { 0 };
+                let split = indices
+                    .get(indices.len() - tail)
+                    .copied()
+                    .unwrap_or(s.len());
+                ns(&format!("{}…{}", &s[..indices[keep - tail]], &s[split..]))
+            };
             let mut lo = 0;
             let mut hi = indices.len();
             while lo + 1 < hi {
                 let mid = (lo + hi) / 2;
-                let t = ns(&format!("{}…", &s[..indices[mid]]));
+                let t = truncated(mid);
                 if t.sizeWithAttributes(Some(&attrs)).width <= r.w {
                     lo = mid
                 } else {
                     hi = mid
                 }
             }
-            line = ns(&format!("{}…", &s[..indices[lo]]));
+            line = truncated(lo);
             sz = line.sizeWithAttributes(Some(&attrs));
         }
         let x = match a {
-            Align::Left => r.x,
+            Align::Left | Align::Filename => r.x,
             Align::Center => r.center().x - sz.width / 2.,
             Align::Right => r.right() - sz.width,
         };
@@ -348,7 +344,7 @@ fn glass(r: Rect, radius: f64, tint: Color) {
     let glow = NSShadow::new();
     glow.setShadowBlurRadius(4.);
     glow.setShadowOffset(NSSize::new(0., -1.));
-    glow.setShadowColor(Some(&WHITE.a(0.65).native()));
+    glow.setShadowColor(Some(&WHITE.a(0.38).native()));
     glow.set();
     WHITE.native().setStroke();
     highlight.setLineWidth(4.);
@@ -366,11 +362,11 @@ fn glass(r: Rect, radius: f64, tint: Color) {
     if let Some(rim) = NSGradient::initWithColors(
         NSGradient::alloc(),
         &NSArray::from_retained_slice(&[
-            WHITE.a(0.90).native(),
+            WHITE.a(0.62).native(),
             WHITE.a(0.28).native(),
             WHITE.a(0.16).native(),
             WHITE.a(0.28).native(),
-            WHITE.a(0.96).native(),
+            WHITE.a(0.79).native(),
         ]),
     ) {
         rim.drawInBezierPath_angle(&p, 90.);
@@ -381,6 +377,21 @@ impl Paint {
         match self {
             Self::Glass(r, d, c, _) => glass(*r, *d, *c),
             Self::Gradient(r, d, a, b, angle) => gradient(&path(*r, *d), *a, *b, *angle),
+            Self::Halo(center, radius, c) => {
+                if let Some(g) = NSGradient::initWithStartingColor_endingColor(
+                    NSGradient::alloc(),
+                    &c.native(),
+                    &c.a(0.).native(),
+                ) {
+                    g.drawFromCenter_radius_toCenter_radius_options(
+                        np(*center),
+                        0.,
+                        np(*center),
+                        *radius,
+                        NSGradientDrawingOptions::empty(),
+                    );
+                }
+            }
             Self::Box(r, d, c, line) => {
                 let p = path(*r, *d);
                 if c.1 > 0. {
@@ -465,9 +476,7 @@ impl Paint {
 mod tests {
     use super::*;
 
-    // Check the palette separately from the window compositor. The fixture is
-    // a deliberately light neutral material. Actual glass also varies with the
-    // window underneath, so check live samples separately from this test.
+    // Test the palette independently of the compositor, including solid white.
     fn luminance(rgb: [f64; 3]) -> f64 {
         let [r, g, b] = rgb.map(|v| {
             if v <= 0.04045 {
@@ -490,7 +499,7 @@ mod tests {
             for (contrast, reduce) in [(false, false), (true, false), (false, true)] {
                 let t = Theme::new(dark, contrast, reduce);
                 for tint in [t.card, t.control(true), t.badge(), t.hud, t.primary()] {
-                    let bg = over(tint, [0.78; 3]);
+                    let bg = over(tint, [1.; 3]);
                     let fg = over(t.secondary, bg);
                     let ratio = (luminance(fg) + 0.05) / (luminance(bg) + 0.05);
                     assert!(ratio >= 4.5, "{tint:?} contrast was {ratio}");
@@ -513,7 +522,8 @@ mod tests {
                     let base = over(p.background, backing);
                     let card = over(p.card, base);
                     let hot = over(p.hover, card);
-                    for surface in [base, card, hot] {
+                    let pinned = over(p.pinned, card);
+                    for surface in [base, card, hot, pinned, over(p.hover, pinned)] {
                         for label in [p.ink, p.secondary] {
                             let a = luminance(surface);
                             let b = luminance(over(label, surface));
@@ -529,18 +539,18 @@ mod tests {
         }
     }
     #[test]
-    fn clear_shell_and_regular_controls_use_separate_materials() {
+    fn overlays_use_regular_glass_with_legible_active_controls() {
         let mut scene = Scene::default();
         let t = Theme::new(false, false, false);
-        t.panel(&mut scene, rect(0., 0., 458., 602.));
         scene.capsule(rect(15., 100., 428., 72.), t.card);
         assert!(matches!(
             scene.ops.as_slice(),
-            [
-                Paint::Glass(_, _, _, NSGlassEffectViewStyle::Clear),
-                Paint::Glass(_, _, _, NSGlassEffectViewStyle::Regular)
-            ]
+            [Paint::Glass(_, _, _, NSGlassEffectViewStyle::Regular)]
         ));
+        for color in [SUN, duck::AMBER] {
+            let fill = over(color, [1.; 3]);
+            assert!((luminance(fill) + 0.05) / (luminance(over(NAVY, fill)) + 0.05) > 7.0);
+        }
         for color in [BLUE, RED, INDIGO, TEAL] {
             let ratio = 1.05 / (luminance(over(color, [1.; 3])) + 0.05);
             assert!(ratio >= 3., "{color:?} symbol on white was {ratio}");

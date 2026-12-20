@@ -173,14 +173,22 @@ pub fn open_url(s: &str) {
         NSWorkspace::sharedWorkspace().openURL(&u);
     }
 }
+fn duck_alert(pose: Duck) -> R<NSAlert> {
+    let alert = NSAlert::new(mt());
+    // SAFETY: NSAlert requires a non-null, retained AppKit image.
+    unsafe {
+        alert.setIcon(Some(&pose.image()));
+    }
+    alert
+}
 pub fn alert(title: &str, message: &str) {
-    let a = NSAlert::new(mt());
+    let a = duck_alert(Duck::Look);
     a.setMessageText(&ns(title));
     a.setInformativeText(&ns(message));
     a.runModal();
 }
 pub fn confirm(p: &Prefs, title: &str, message: &str, action: &str) -> bool {
-    let a = NSAlert::new(mt());
+    let a = duck_alert(Duck::Look);
     a.setMessageText(&ns(title));
     a.setInformativeText(&ns(message));
     a.addButtonWithTitle(&ns(p.l("取消", "Cancel")));
@@ -188,7 +196,7 @@ pub fn confirm(p: &Prefs, title: &str, message: &str, action: &str) -> bool {
     a.runModal() == 1001
 }
 pub fn input(p: &Prefs, title: &str, initial: &str, level: NSWindowLevel) -> Option<String> {
-    let a = NSAlert::new(mt());
+    let a = duck_alert(Duck::Head);
     a.window().setLevel(level);
     a.setMessageText(&ns(title));
     let field = NSTextField::initWithFrame(NSTextField::alloc(mt()), nr(rect(0., 0., 320., 30.)));
@@ -239,7 +247,7 @@ pub fn login_status() -> (bool, bool) {
 pub fn toggle_login(p: &Prefs) -> Result<()> {
     let (enabled, pending) = login_status();
     if pending {
-        let alert = NSAlert::new(mt());
+        let alert = duck_alert(Duck::Look);
         alert.setMessageText(&ns(p.l("登录项等待批准", "Login item awaiting approval")));
         for title in [
             p.l("打开系统设置", "Open System Settings"),

@@ -98,30 +98,25 @@ impl Movie {
     pub(super) fn render(&self, p: &Prefs) {
         let mut s = Scene::default();
         let b = self.win.bounds();
-        let t = Theme::current();
-        t.panel(&mut s, b);
+        let t = panels::Palette::for_panels(Theme::current(), false);
+        t.base(&mut s, b);
         let f = player_frame(b);
-        s.tile(f.inset(-1.), 18., BLACK, WHITE.a(0.75), 1.3);
-        let y = b.h - 57.;
-        let close = rect(b.w - 56., y, 46., 46.);
-        let action = rect(close.x - 150., y, 142., 46.);
-        let title = rect(MEDIA_INSET, y, action.x - MEDIA_INSET - 8., 46.);
-        s.capsule(title, t.card);
-        s.disc(
-            rect(title.x + 7., y + 7., 32., 32.),
-            if self.floating { "pip" } else { "film" },
-            BLUE,
-        );
+        s.tile(f.inset(-1.), 18., BLACK, t.stroke, 1.3);
+        let y = b.h - 53.;
+        let close = rect(b.w - 53., y, 38., 38.);
+        let action = rect(close.x - 148., y, 138., 38.);
+        let title = rect(15., y, action.x - 22., 38.);
+        s.duck(rect(title.x, y - 1., 49., 40.), Duck::Head);
         s.text(
-            rect(title.x + 49., y, title.w - 62., title.h),
+            rect(title.x + 60., y, title.w - 62., 38.),
             if self.floating {
                 p.l("悬浮播放", "Floating player")
             } else {
                 p.l("视频播放与裁剪", "Playback and trim")
             },
-            15.,
-            0.33,
-            WHITE,
+            17.,
+            0.40,
+            t.ink,
         );
         let enabled =
             self.ready && !self.failed && self.export.is_none() && self.trimming.is_none();
@@ -136,33 +131,36 @@ impl Movie {
         } else {
             p.l("裁剪为副本", "Trim a copy")
         };
-        s.capsule(action, if enabled { t.control(true) } else { t.card });
-        let icon = rect(action.x + 8., y + 8., 30., 30.);
-        if enabled {
-            s.disc(icon, "scissors", BLUE);
+        let icon = rect(action.x + 14., y + 10., 18., 18.);
+        let c = if enabled {
+            s.sunny(action, 14., false);
             s.hit(action, Cmd::Trim, text);
+            s.icon(icon, "scissors", NAVY);
+            NAVY
         } else {
+            t.button(&mut s, action, false);
             s.icon(
-                icon.inset(6.),
+                icon,
                 if self.failed {
                     "exclamationmark.triangle"
                 } else {
                     "hourglass"
                 },
-                t.secondary,
+                if self.failed { t.danger } else { t.secondary },
             );
-        }
+            t.secondary
+        };
         s.center(
-            rect(action.x + 40., y, action.w - 50., action.h),
+            rect(action.x + 34., y, action.w - 46., action.h),
             text,
             13.,
-            0.29,
-            if enabled { WHITE } else { t.secondary },
+            0.32,
+            c,
         );
-        s.capsule(close, t.card);
-        s.icon(close.inset(14.), "xmark", WHITE);
+        t.button(&mut s, close, false);
+        s.icon(close.inset(11.), "xmark", t.ink);
         s.hit(close, Cmd::Close, p.l("关闭", "Close"));
-        self.win.view.set(s)
+        self.win.set_panel(s, t.theme.solid)
     }
     pub(super) fn check_ui(&mut self, p: &Prefs, dir: &Path) -> Result<()> {
         assert!(p.isolated && !self.win.visible());

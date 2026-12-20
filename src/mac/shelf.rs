@@ -156,33 +156,32 @@ impl App {
             })
             .collect();
         s.shadow(BLACK.a(0.27), 3., -1.);
-        s.line(&rope, Color(0x24354d, 0.50), 2.8);
+        s.line(&rope, NAVY.a(0.76), 3.1);
         s.pop();
-        s.line(&rope, WHITE.a(0.88), 1.2);
+        s.line(&rope, SUN, 1.6);
         if self.snap.shelf.is_empty() {
-            let b = rect(0., 0., 342_f64.min(w - 22.), 76.).at(pt(w / 2., h - 89.));
-            s.capsule(
-                b,
-                t.control(self.shelf.win.visible() && b.contains(self.shelf.win.local())),
-            );
-            s.disc(rect(b.x + 14., b.y + 14., 48., 48.), "viewfinder", BLUE);
+            let b = rect(0., 0., 396_f64.min(w - 22.), 82.).at(pt(w / 2., h - 89.));
+            let hot = self.shelf.win.visible() && b.contains(self.shelf.win.local());
+            s.glass(b, 22., t.control(hot));
+            s.duck(rect(b.x + 10., b.y + 7., 67., 68.), Duck::Wink);
             s.text(
-                rect(b.x + 76., b.y + 37., b.w - 90., 24.),
+                rect(b.x + 87., b.y + 40., b.w - 148., 26.),
                 p.l("点此框选截图", "Click to take a screenshot"),
                 15.,
                 0.34,
                 WHITE,
             );
             s.text(
-                rect(b.x + 76., b.y + 15., b.w - 90., 21.),
+                rect(b.x + 87., b.y + 16., b.w - 148., 22.),
                 p.l(
-                    "也可以将图片或视频拖到这里",
+                    "也可以把图片或视频拖到这里",
                     "Or drop images or videos here",
                 ),
                 13.,
-                0.22,
+                0.18,
                 t.secondary,
             );
+            s.medallion(rect(b.right() - 53., b.y + 22., 38., 38.), "camera.fill");
             s.hit(b, Cmd::Shot, p.l("框选截图", "Take a screenshot"));
         }
         for (i, item) in self.snap.shelf.iter().enumerate() {
@@ -228,17 +227,21 @@ impl App {
             // These cards swing on the line. Keep the frame in the same
             // transform as the image so no stationary glass shows through.
             let radius = 16_f64.min(card.h.min(card.w) * 0.25);
-            s.shadow(BLACK.a(0.29), 9., -4.);
-            s.fill(card.inset(-3.5), radius + 3.5, t.badge());
+            s.shadow(NAVY.a(0.35), 9., -4.);
+            s.fill(
+                card.inset(-3.5),
+                radius + 3.5,
+                if item.pinned { SUN } else { WHITE },
+            );
             s.pop();
             s.gradient(
                 card.inset(-3.5),
                 radius + 3.5,
-                WHITE.a(0.72),
-                WHITE.a(0.22),
+                Color(0xa6d1ff, 0.30),
+                WHITE.a(0.18),
                 63.,
             );
-            s.fill(card, radius, Color(0x364867, 1.));
+            s.fill(card, radius, Color(0x203866, 1.));
             if let Some(im) = im {
                 s.image(card, im, radius)
             } else {
@@ -256,7 +259,13 @@ impl App {
             s.border(
                 card.inset(-3.),
                 radius + 3.,
-                if focus || hover { BLUE } else { WHITE.a(0.9) },
+                if focus || hover {
+                    BLUE
+                } else if item.pinned {
+                    duck::AMBER
+                } else {
+                    WHITE.a(0.96)
+                },
                 if focus || hover { 2.3 } else { 1. },
             );
             s.border(card.inset(-0.4), radius + 0.4, WHITE.a(0.72), 0.8);
@@ -266,35 +275,36 @@ impl App {
             }
             if item.pinned && card.w >= 35. && card.h >= 28. {
                 let pin = rect(card.right() - 28., card.y + 5., 23., 23.);
-                s.disc(pin, "pin.fill", BLUE);
+                s.medallion(pin, "pin.fill");
             }
             if copied {
-                let b = rect(0., 0., 82., 30.).at(card.center());
-                s.tile(b, 15., t.hud, WHITE.a(0.65), 0.85);
-                s.icon(rect(b.x + 10., b.y + 8., 14., 14.), "checkmark", WHITE);
-                s.center(
-                    rect(b.x + 25., b.y, b.w - 30., b.h),
-                    p.l("已复制", "Copied"),
-                    11.5,
-                    0.33,
-                    WHITE,
-                );
+                if card.w >= 94. && card.h >= 37. {
+                    let b = rect(0., 0., 82., 30.).at(card.center());
+                    s.tile(b, 12., t.hud, SUN.a(0.82), 0.85);
+                    s.icon(rect(b.x + 10., b.y + 8., 14., 14.), "checkmark", SUN);
+                    s.center(
+                        rect(b.x + 25., b.y, b.w - 30., b.h),
+                        p.l("已复制", "Copied"),
+                        11.5,
+                        0.33,
+                        WHITE,
+                    );
+                } else {
+                    let d = card.w.min(card.h).clamp(18., 30.);
+                    s.medallion(rect(0., 0., d, d).at(card.center()), "checkmark");
+                }
             }
             let clip = rect(x - 5., hinge.y - 10., 10., 23.);
             s.shadow(BLACK.a(0.36), 3., -1.);
             s.tile(
                 clip,
                 5.,
-                if item.pinned {
-                    BLUE
-                } else {
-                    Color(0xc2d4e5, 0.93)
-                },
+                if item.pinned { duck::AMBER } else { BLUE },
                 WHITE.a(0.95),
                 1.,
             );
             s.pop();
-            s.gradient(clip.inset(1.), 4., WHITE.a(0.05), WHITE.a(0.64), 70.);
+            s.gradient(clip.inset(1.), 4., WHITE.a(0.03), WHITE.a(0.32), 70.);
             s.oval(rect(clip.x + 3., clip.top() - 7., 4., 4.), WHITE, 0.);
             s.pop();
             s.hit(card.inset(-7.), Cmd::Media(item.id.clone()), &item.title);
@@ -302,7 +312,7 @@ impl App {
         let buttons = [
             (
                 w - 52.,
-                "viewfinder",
+                "camera.fill",
                 Cmd::Shot,
                 p.l("框选截图", "Screenshot"),
                 true,
@@ -342,22 +352,27 @@ impl App {
             }
             let b = rect(x, 12., 38., 38.);
             if cmd == Cmd::Shot {
-                s.disc(b, icon, BLUE);
-                s.oval(b, BLACK.a(0.28), 0.9);
+                s.medallion(b, icon);
             } else {
-                s.capsule(b, t.badge());
+                s.capsule(
+                    b,
+                    if cmd == Cmd::Import {
+                        t.primary()
+                    } else {
+                        t.badge()
+                    },
+                );
                 s.icon(b.inset(10.), icon, WHITE);
             }
             s.hit(b, cmd, tip)
         }
         if self.shelf.dropping {
-            s.tile(r.inset(5.), 35., BLUE.a(0.14), WHITE.a(0.8), 1.5);
+            s.tile(r.inset(5.), 26., BLUE.a(0.17), SUN, 2.0);
             let target = rect(0., 0., 235., 48.).at(pt(w / 2., 34.));
-            s.capsule(target, t.hud);
-            s.disc(
+            s.glass(target, 16., t.hud);
+            s.medallion(
                 rect(target.x + 7., target.y + 7., 34., 34.),
                 "arrow.down.to.line",
-                BLUE,
             );
             s.center(
                 rect(target.x + 46., target.y, target.w - 57., target.h),
@@ -464,7 +479,7 @@ impl App {
             let size = f.im.size();
             let image = rect(0., 0., r.w, r.h).fit(pt(size.width, size.height), true);
             s.image(image, &f.im, 16.);
-            s.border(image.inset(0.6), 16., WHITE.a(0.85), 1.2);
+            s.border(image.inset(0.8), 16., SUN, 1.6);
             f.win.view.set(s);
             f.win.panel.setAlphaValue(if f.fade {
                 (std::f64::consts::PI * t).sin() * 0.86
@@ -605,7 +620,7 @@ impl App {
                             let mut scene = Scene::default();
                             let image = rect(0., 0., frame.w, frame.h);
                             scene.image(image, &im, 19.);
-                            scene.border(image.inset(0.9), 19., WHITE.a(0.87), 1.8);
+                            scene.border(image.inset(1.), 19., SUN, 2.);
                             a.shelf.preview.resize(frame);
                             a.shelf.preview.view.set(scene);
                             a.shelf.preview.show(false)
@@ -799,34 +814,29 @@ impl App {
         self.shelf.dismiss_preview();
         match cmd {
             Cmd::MediaCopy(key) => {
-                let item = self.item(&key).ok_or("Unknown shelf item")?;
-                let file = self.media_path(&item);
-                if !file.symlink_metadata()?.is_file() {
-                    return Err("Invalid file".into());
-                }
                 self.focus.cancel();
-                if item.kind == Kind::Image {
-                    let request = self.board.request();
-                    let id = key.clone();
-                    self.queue(
-                        false,
-                        move |s| {
-                            board::Prepared::new(Payload::Image(fs::read(s.library.path(&id)?)?))
-                        },
-                        move |a, r| match a.board.commit(request, r) {
-                            Ok(Some(_)) => {
-                                a.shelf.copied = Some((key, Instant::now()));
-                                a.render_shelf()
+                let request = self.board.request();
+                let id = key.clone();
+                self.queue(
+                    false,
+                    move |s| {
+                        let path = s.library.path(&id)?;
+                        match s.library.get(&id)?.kind {
+                            Kind::Image => board::Prepared::new(Payload::Image(fs::read(path)?)),
+                            Kind::Movie => {
+                                Ok(board::Prepared::Files(FileSelection::capture(vec![path])?))
                             }
-                            Ok(None) => (),
-                            Err(e) => a.error(e),
-                        },
-                    );
-                } else {
-                    self.board.copy_file(&file)?;
-                    self.shelf.copied = Some((key, Instant::now()));
-                    self.render_shelf()
-                }
+                        }
+                    },
+                    move |a, r| match a.board.commit(request, r) {
+                        Ok(Some(_)) => {
+                            a.shelf.copied = Some((key, Instant::now()));
+                            a.render_shelf()
+                        }
+                        Ok(None) => (),
+                        Err(e) => a.error(e),
+                    },
+                );
             }
             Cmd::Page(direction) => {
                 self.shelf.scroll += direction as f64 * (self.shelf.win.frame().w - 200.).max(174.);

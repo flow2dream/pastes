@@ -132,9 +132,14 @@ impl Editor {
             art.gradient(
                 win.bounds(),
                 0.,
-                Color(0x151926, 1.),
-                Color(0x384864, 1.),
+                Color(0x0b1935, 1.),
+                Color(0x305287, 1.),
                 62.,
+            );
+            art.halo(
+                pt(frame.w * 0.16, frame.h),
+                frame.w * 0.55,
+                Color(0x3676ff, 0.35),
             );
             art.shadow(BLACK.a(0.52), 22., -8.);
             art.fill(area, 10., Color(0x202636, 1.));
@@ -231,12 +236,12 @@ impl Editor {
                     rect(0., sel.y, sel.x, sel.h),
                     rect(sel.right(), sel.y, b.w - sel.right(), sel.h),
                 ] {
-                    s.fill(r, 0., BLACK.a(0.45))
+                    s.fill(r, 0., Color(0x06122d, 0.54))
                 }
-                s.border(sel.inset(-1.), 1., BLUE.a(0.85), 1.8);
-                s.border(sel, 0., WHITE, 1.2);
+                s.border(sel.inset(-1.), 1., NAVY, 2.2);
+                s.border(sel, 0., SUN, 1.6);
                 for x in sel.handles() {
-                    s.tile(rect(0., 0., 9., 9.).at(x), 4.5, WHITE, BLUE, 1.1)
+                    s.tile(rect(0., 0., 9., 9.).at(x), 4.5, SUN, NAVY, 1.2)
                 }
                 if let Some(px) = crop(sel, self.area, self.pixels.size()) {
                     let toolbar_above = sel.y < 117. && b.h - sel.top() > 118.;
@@ -248,7 +253,7 @@ impl Editor {
                     let r = rect(sel.x, bottom, 140., 30.).inside(b.inset(8.));
                     dimensions = Some(r);
                     s.capsule(r, t.badge());
-                    s.icon(rect(r.x + 11., r.y + 8., 14., 14.), "viewfinder", WHITE);
+                    s.icon(rect(r.x + 11., r.y + 8., 14., 14.), "viewfinder", SUN);
                     s.center(
                         rect(r.x + 26., r.y, r.w - 33., r.h),
                         format!("{} × {}", px.w as i64, px.h as i64),
@@ -271,13 +276,13 @@ impl Editor {
                 self.toolbar(&mut s, b, sel, p, t)
             }
         } else if shot {
-            s.fill(b, 0., BLACK.a(0.39));
+            s.fill(b, 0., Color(0x05102a, 0.43));
         }
         let help = rect(
             16.,
-            b.h - 55.,
-            (draw::text_width(tip, 12.5, 0.24) + 62.).min(b.w - 32.),
-            40.,
+            b.h - 60.,
+            (draw::text_width(tip, 12.5, 0.24) + 73.).min(b.w - 32.),
+            44.,
         );
         let overlaps = |r: Rect| {
             let c = r.clip(help);
@@ -287,14 +292,10 @@ impl Editor {
             && !dimensions.is_some_and(overlaps)
             && !s.hits.iter().any(|(r, _, _)| overlaps(*r))
         {
-            s.capsule(help, t.badge());
-            s.disc(
-                rect(help.x + 6., help.y + 6., 28., 28.),
-                if shot { "viewfinder" } else { "pencil.tip" },
-                BLUE,
-            );
+            s.glass(help, 16., t.badge());
+            s.duck(rect(help.x + 8., help.y + 6., 38., 32.), Duck::Head);
             s.text(
-                rect(help.x + 43., help.y, help.w - 56., help.h),
+                rect(help.x + 53., help.y, help.w - 65., help.h),
                 tip,
                 12.5,
                 0.24,
@@ -320,14 +321,10 @@ impl Editor {
             s.hits.clear();
             s.fill(b, 0., BLACK.a(0.27));
             let saving = rect(0., 0., 170., 56.).at(b.center());
-            s.capsule(saving, t.hud);
-            s.disc(
-                rect(saving.x + 9., saving.y + 9., 38., 38.),
-                "square.and.arrow.down",
-                BLUE,
-            );
+            s.glass(saving, 18., t.hud);
+            s.duck(rect(saving.x + 9., saving.y + 5., 48., 46.), Duck::Wink);
             s.center(
-                rect(saving.x + 48., saving.y, saving.w - 58., saving.h),
+                rect(saving.x + 56., saving.y, saving.w - 69., saving.h),
                 l("正在保存…", "Saving…"),
                 17.,
                 0.45,
@@ -416,7 +413,7 @@ impl Editor {
             first.h,
         );
         for card in [first, second] {
-            s.capsule(card, t.badge());
+            s.glass(card, 16., t.badge());
         }
         for (i, (cmd, icon, name)) in tools.into_iter().enumerate() {
             let x = if i < 6 {
@@ -441,11 +438,11 @@ impl Editor {
             let primary = matches!(cmd, Cmd::Finish)
                 || (cmd == Cmd::Save && matches!(self.source, Source::Shelf(_)));
             if selected {
-                s.disc(disc, icon, BLUE);
+                s.sunny(disc, (diameter * 0.32).min(11.), active);
+                s.icon(disc.inset(diameter * 0.228), icon, NAVY);
             } else {
                 if primary {
-                    s.oval(disc, if active { Color(0x005ccf, 1.) } else { BLUE }, 0.);
-                    s.oval(disc, WHITE.a(0.56), 0.7);
+                    s.primary_button(disc, active);
                 } else if active && enabled {
                     s.oval(
                         disc,
@@ -472,7 +469,7 @@ impl Editor {
         let colors = rect(widths.right() + gap, bar.y, 8. * step + 16., 45.);
         let slider = rect(colors.right() + gap, bar.y, 3. * step + 16., 45.);
         for card in [widths, colors, slider] {
-            s.capsule(card, t.badge());
+            s.glass(card, 16., t.badge());
         }
         let cell_at =
             |card: Rect, i: usize| rect(card.x + 8. + i as f64 * step, cy - 18., step, 36.);
@@ -484,13 +481,13 @@ impl Editor {
             if selected || hot {
                 s.oval(
                     rect(0., 0., d, d).at(r.center()),
-                    if selected { WHITE } else { WHITE.a(0.19) },
+                    if selected { SUN } else { WHITE.a(0.19) },
                     0.,
                 )
             }
             s.oval(
                 rect(0., 0., width + 2., width + 2.).at(r.center()),
-                if selected { BLUE } else { WHITE },
+                if selected { NAVY } else { WHITE },
                 0.,
             );
             s.hit(r, Cmd::Size(i), format!("{width} px"))
@@ -500,7 +497,7 @@ impl Editor {
             let d = (step - 9.).clamp(7., 20.);
             let dot = rect(0., 0., d, d).at(r.center());
             if i == self.doc.color {
-                s.oval(dot.inset(-3.2), WHITE, 2.4);
+                s.oval(dot.inset(-3.2), SUN, 2.4);
             } else if self
                 .hover
                 .as_ref()
@@ -525,9 +522,10 @@ impl Editor {
         let track = rect(slider.x + 18., cy - 2.5, slider.w - 36., 5.);
         let x = track.x + track.w * (self.doc.width - 1.) / 39.;
         s.fill(track, 2.5, WHITE.a(0.28));
-        s.fill(rect(track.x, track.y, x - track.x, track.h), 2.5, WHITE);
+        s.fill(rect(track.x, track.y, x - track.x, track.h), 2.5, SUN);
         s.shadow(BLACK.a(0.32), 3., -1.);
-        s.oval(rect(x - 8., cy - 8., 16., 16.), WHITE, 0.);
+        s.oval(rect(x - 8., cy - 8., 16., 16.), SUN, 0.);
+        s.oval(rect(x - 3., cy - 3., 6., 6.), NAVY, 0.);
         s.pop();
         s.hit(
             track.inset(-SLIDER_MARGIN),
@@ -541,6 +539,9 @@ impl App {
     pub fn begin_shot(&mut self) -> Result<()> {
         if self.capturing || self.prefs.isolated {
             return Ok(());
+        }
+        if self.settings.recording.is_some() {
+            self.record(None);
         }
         self.focus.cancel();
         self.history.win.hide();

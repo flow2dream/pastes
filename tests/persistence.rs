@@ -1,5 +1,6 @@
 use pastes::{
     Result,
+    files::{FileKind, FileSelection},
     history::{History, Payload},
     id,
     library::{Library, Limit, Remove, Target},
@@ -65,6 +66,163 @@ fn image_dedup_pinned_and_empty() -> Result<()> {
     assert_eq!(h.detail(&id)?, Payload::Image(vec![]));
     Ok(())
 }
+#[test]
+fn file_history_migrates_a_legacy_database_without_rewriting_its_rows() -> Result<()> {
+    let s = Sandbox::new();
+    fs::create_dir_all(&s.0)?;
+    let db = Connection::open(s.db())?;
+    db.execute_batch("CREATE TABLE clipboard_items(id TEXT PRIMARY KEY NOT NULL, content TEXT NOT NULL, image_data BLOB,rtf_data BLOB,timestamp REAL NOT NULL,is_pinned INTEGER NOT NULL,is_image INTEGER NOT NULL)")?;
+    let text = id();
+    let image = id();
+    db.execute(
+        "INSERT INTO clipboard_items VALUES(?1,'old',NULL,x'0001',10,1,0)",
+        [&text],
+    )?;
+    db.execute(
+        "INSERT INTO clipboard_items VALUES(?1,'[Image]',x'8081',NULL,11,0,1)",
+        [&image],
+    )?;
+    drop(db);
+    let mut history = History::open(&s.db())?;
+    let folder = FileSelection::capture(vec![s.0.clone()])?;
+    let key = history.add_files(&folder, 0)?;
+    drop(history);
+    let history = History::open(&s.db())?;
+    assert_eq!(history.detail(&key)?, Payload::Files(folder));
+    assert_eq!(
+        history.detail(&text)?,
+        Payload::Text("old".into(), Some(vec![0, 1]))
+    );
+    assert_eq!(history.detail(&image)?, Payload::Image(vec![128, 129]));
+    let list = history.list()?;
+    assert_eq!(list.len(), 3);
+    assert!(list[2].pinned && list[2].files.is_none() && list[1].image);
+    Ok(())
+}
+
+#[test]
+fn finder_group_round_trips_in_order_and_stays_distinct_from_path_text() -> Result<()> {
+    let s = Sandbox::new();
+    let mut history = History::open(&s.db())?;
+    let paths: Vec<_> = [
+        "脚本 50% #1.PDF",
+        "外景.mp4",
+        "一镜到底🎬.MOV",
+        "notes\n草稿.docx",
+        "转场.m4a",
+        "素材.zip",
+        "封面.png",
+    ]
+    .map(|name| s.0.join(name))
+    .into();
+    for (i, p) in paths.iter().enumerate() {
+        if i == 1 {
+            fs::create_dir(p)?;
+        } else {
+            fs::write(p, b"a")?;
+        }
+    }
+    let group = FileSelection::capture(paths.clone())?;
+    assert_eq!(
+        group.items().iter().map(|x| x.kind).collect::<Vec<_>>(),
+        [
+            FileKind::Pdf,
+            FileKind::Folder,
+            FileKind::Video,
+            FileKind::File,
+            FileKind::Audio,
+            FileKind::Archive,
+            FileKind::Image
+        ]
+    );
+    let key = history.add_files(&group, 0)?;
+    history.pin(&key)?;
+    let text = group.path_text();
+    history.add_text(&text, Some(b"rtf"), 0)?;
+    let text_id = history.list()?[0].id.clone();
+    assert_ne!(text_id, key);
+    assert_eq!(
+        history.detail(&text_id)?,
+        Payload::Text(text.clone(), Some(b"rtf".to_vec()))
+    );
+    let reversed = FileSelection::capture(paths.iter().rev().cloned().collect())?;
+    assert_ne!(history.add_files(&reversed, 0)?, key);
+    fs::write(&paths[0], b"new data")?;
+    let refreshed = FileSelection::capture(paths)?;
+    assert_eq!(history.add_files(&refreshed, 0)?, key);
+    drop(history);
+    let mut history = History::open(&s.db())?;
+    let list = history.list()?;
+    assert_eq!(list.len(), 3);
+    assert!(list[0].pinned && !list[0].rich && !list[0].image);
+    assert_eq!(list[0].content, text);
+    assert_eq!(list[0].files.as_ref().unwrap().items()[0].bytes, Some(8));
+    assert_eq!(history.detail(&key)?, Payload::Files(refreshed.clone()));
+    history.clear()?;
+    assert_eq!(history.list()?.len(), 1);
+    history.delete(&key)?;
+    refreshed.check_available()?;
+    assert_eq!(fs::read(&refreshed.items()[0].path)?, b"new data");
+    Ok(())
+}
+
+#[test]
+fn files_are_references_even_for_large_movies_folders_and_links() -> Result<()> {
+    let s = Sandbox::new();
+    let mut store = s.store();
+    let dir = s.0.join("素材");
+    fs::create_dir(&dir)?;
+    let video = dir.join("长视频.mp4");
+    let size = 8_u64 * 1024 * 1024 * 1024;
+    fs::File::create(&video)?.set_len(size)?;
+    let link = s.0.join("Shortcut.png");
+    std::os::unix::fs::symlink(&video, &link)?;
+    let group = FileSelection::capture(vec![video.clone(), dir.clone(), link.clone()])?;
+    assert_eq!(group.items()[0].bytes, Some(size));
+    assert_eq!(group.items()[1].bytes, None);
+    assert_eq!(group.items()[2].kind, FileKind::Symlink);
+    let key = store.history.add_files(&group, 2)?;
+    assert!(store.snapshot()?.shelf.is_empty());
+    assert!(fs::metadata(s.db())?.len() < 128 * 1024);
+    fs::rename(&video, dir.join("moved.mp4"))?;
+    assert!(group.check_available().is_err());
+    // Neither a missing item nor one replaced by a folder may partially paste.
+    fs::create_dir(&video)?;
+    assert!(group.check_available().is_err());
+    drop(store);
+    let mut history = History::open(&s.db())?;
+    assert_eq!(history.detail(&key)?, Payload::Files(group));
+    history.add_text("newer", None, 1)?;
+    assert!(!history.contains(&key)?);
+    assert!(link.is_symlink() && video.is_dir());
+    assert_eq!(fs::metadata(dir.join("moved.mp4"))?.len(), size);
+    Ok(())
+}
+
+#[test]
+fn invalid_or_corrupt_file_records_cannot_replace_good_history() -> Result<()> {
+    let s = Sandbox::new();
+    let mut h = History::open(&s.db())?;
+    assert!(FileSelection::capture(vec![]).is_err());
+    for path in [
+        "not/absolute",
+        "file:///tmp/abc",
+        "/tmp/../etc",
+        "/tmp/a\0.png",
+    ] {
+        assert!(!FileSelection::valid_path(std::path::Path::new(path)));
+    }
+    h.add_text("preserve", None, 1)?;
+    let before = h.list()?;
+    Connection::open(s.db())?.execute_batch("CREATE TRIGGER invalid_refs AFTER INSERT ON clipboard_items BEGIN UPDATE clipboard_items SET file_refs='[]' WHERE id=NEW.id; END;")?;
+    assert!(
+        h.add_files(&FileSelection::capture(vec![s.0.clone()])?, 1)
+            .is_err()
+    );
+    assert_eq!(h.list()?, before);
+    Ok(())
+}
+
 #[test]
 fn pins_outlive_limits() -> Result<()> {
     let s = Sandbox::new();

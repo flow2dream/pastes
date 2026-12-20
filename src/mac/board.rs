@@ -85,11 +85,16 @@ pub struct Request {
 pub enum Prepared {
     Text(String, Option<Vec<u8>>),
     Image(&'static str, Vec<u8>),
+    Files(FileSelection),
 }
 impl Prepared {
     pub fn new(payload: Payload) -> Result<Self> {
         let bytes = match payload {
             Payload::Text(text, rich) => return Ok(Self::Text(text, rich)),
+            Payload::Files(files) => {
+                files.check_available()?;
+                return Ok(Self::Files(files));
+            }
             Payload::Image(bytes) => bytes,
         };
         let rep = decode(&bytes)?;
@@ -111,53 +116,153 @@ impl Prepared {
         Self::Image(PNG, bytes)
     }
 }
-pub fn files(pb: &NSPasteboard) -> Vec<PathBuf> {
-    let mut files = vec![];
-    if let Some(items) = pb.pasteboardItems() {
-        for item in items.iter() {
-            if let Some(f) = item
-                .stringForType(&ns(FILE))
-                .and_then(|s| NSURL::URLWithString(&s))
-                .and_then(|u| path(&u))
-            {
-                files.push(f)
-            }
-        }
-    }
-    if files.is_empty()
-        && let Some(list) = pb.propertyListForType(&ns(NAMES))
-        && let Some(list) = list.downcast_ref::<NSArray>()
+fn local_path(value: &NSString) -> Option<PathBuf> {
+    let u = NSURL::URLWithString(value)?;
+    if !u.isFileURL()
+        || u.host().is_some_and(|h| {
+            let host = h.to_string();
+            !host.is_empty() && !host.eq_ignore_ascii_case("localhost")
+        })
     {
-        for f in list.iter() {
-            if let Some(s) = f.downcast_ref::<NSString>() {
-                files.push(PathBuf::from(s.to_string()))
+        return None;
+    }
+    path(&u).filter(|p| FileSelection::valid_path(p))
+}
+
+// None means promised data is not ready yet. An empty result rejects the
+// whole selection, so an invalid URL can never silently drop one of the files.
+fn file_paths(pb: &NSPasteboard, modern: bool, legacy: bool) -> Option<Vec<PathBuf>> {
+    let items = pb.pasteboardItems().unwrap_or_default();
+    selection_paths(&items, modern, || {
+        if legacy {
+            pb.propertyListForType(&ns(NAMES))
+        } else {
+            None
+        }
+    })
+}
+fn selection_paths(
+    items: &NSArray<NSPasteboardItem>,
+    modern: bool,
+    legacy: impl FnOnce() -> Option<R<AnyObject>>,
+) -> Option<Vec<PathBuf>> {
+    if items
+        .iter()
+        .any(|item| item.types().iter().any(|t| policy::private(&t.to_string())))
+    {
+        return Some(vec![]);
+    }
+    let mut paths = Vec::new();
+    if modern {
+        let kind = ns(FILE);
+        for item in items.iter() {
+            if !item.types().containsObject(&kind) {
+                continue;
             }
+            let Some(file) = local_path(&*item.stringForType(&kind)?) else {
+                return Some(vec![]);
+            };
+            paths.push(file);
         }
     }
-    files
+    // Legacy applications may advertise a list plus a single compatibility
+    // URL for the first file. Use that list only if it agrees with the URL.
+    if paths.len() <= 1 {
+        if let Some(value) = legacy()
+            && let Some(list) = value.downcast_ref::<NSArray>()
+        {
+            let mut old = Vec::with_capacity(list.len());
+            for name in list.iter() {
+                let Some(value) = name.downcast_ref::<NSString>() else {
+                    return Some(vec![]);
+                };
+                let path = PathBuf::from(value.to_string());
+                if !FileSelection::valid_path(&path) {
+                    return Some(vec![]);
+                }
+                old.push(path);
+            }
+            if old.len() > paths.len() {
+                return Some(if old.starts_with(&paths) { old } else { vec![] });
+            }
+        } else if paths.is_empty() {
+            return None;
+        }
+    }
+    if modern && paths.len() != items.len() {
+        return Some(vec![]);
+    }
+    Some(paths)
 }
+
+pub fn files(pb: &NSPasteboard) -> Vec<PathBuf> {
+    let Some(types) = pb.types() else {
+        return vec![];
+    };
+    if types.iter().any(|t| policy::private(&t.to_string())) {
+        return vec![];
+    }
+    file_paths(
+        pb,
+        types.containsObject(&ns(FILE)),
+        types.containsObject(&ns(NAMES)),
+    )
+    .unwrap_or_default()
+}
+
+pub fn urls(files: &FileSelection) -> Vec<R<NSURL>> {
+    files
+        .items()
+        .iter()
+        .map(|f| {
+            NSURL::fileURLWithPath_isDirectory(
+                &ns(&f.path.to_string_lossy()),
+                f.kind == FileKind::Folder,
+            )
+        })
+        .collect()
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Input {
     Ready(Payload),
-    File(PathBuf, Option<Payload>),
+    Files(Vec<PathBuf>),
+    ImagePath(PathBuf, Payload),
 }
 impl Input {
-    /// File copies can point to large or remote assets. File I/O and decoding
-    /// run on the worker, after the pasteboard generation has been checked.
+    pub fn may_be_image(&self) -> bool {
+        match self {
+            Self::Files(paths) => matches!(paths.as_slice(), [p] if policy::image_path(p)),
+            Self::ImagePath(..) | Self::Ready(Payload::Image(_)) => true,
+            _ => false,
+        }
+    }
+    /// Keep the existing single-image import. A group (even one starting
+    /// with an image) always stays intact, and no video or folder is read.
     pub fn resolve(self) -> Result<Payload> {
         match self {
             Self::Ready(p) => Ok(p),
-            Self::File(p, fallback) => {
-                if p.is_file()
-                    && let Ok(bytes) = std::fs::read(p)
-                    && decode(&bytes).is_ok()
+            Self::Files(paths) => {
+                let files = FileSelection::capture(paths)?;
+                if let [file] = files.items()
+                    && file.kind == FileKind::Image
+                    && let Some(image) = file_image(&file.path)
                 {
-                    return Ok(Payload::Image(bytes));
+                    return Ok(image);
                 }
-                fallback.ok_or_else(|| "Could not load copied image file".into())
+                Ok(Payload::Files(files))
             }
+            Self::ImagePath(p, fallback) => Ok(file_image(&p).unwrap_or(fallback)),
         }
     }
+}
+fn file_image(path: &Path) -> Option<Payload> {
+    if !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    decode(&bytes).ok()?;
+    Some(Payload::Image(bytes))
 }
 fn read(pb: &NSPasteboard) -> Option<Option<Input>> {
     let types = pb.types()?;
@@ -166,30 +271,8 @@ fn read(pb: &NSPasteboard) -> Option<Option<Input>> {
     }
     let has = |s| types.containsObject(&ns(s));
     if has(FILE) || has(NAMES) {
-        let p = if !has(FILE) && has(NAMES) {
-            let list = pb.propertyListForType(&ns(NAMES))?;
-            let item = list.downcast_ref::<NSArray>()?.firstObject()?;
-            PathBuf::from(item.downcast_ref::<NSString>()?.to_string())
-        } else {
-            let file = pb.stringForType(&ns(FILE))?;
-            let u = NSURL::URLWithString(&file)?;
-            if !u.isFileURL() {
-                return Some(None);
-            }
-            path(&u)?
-        };
-        if !policy::image_path(&p) {
-            return Some(None);
-        }
-        let fallback = if has(NAMES) {
-            None
-        } else {
-            [PNG, TIFF]
-                .into_iter()
-                .filter(|s| has(s))
-                .find_map(|t| pb.dataForType(&ns(t)).map(|d| Payload::Image(d.to_vec())))
-        };
-        return Some(Some(Input::File(p, fallback)));
+        let files = file_paths(pb, has(FILE), has(NAMES))?;
+        return Some((!files.is_empty()).then_some(Input::Files(files)));
     }
     for t in [PNG, TIFF] {
         if has(t)
@@ -228,7 +311,7 @@ fn read(pb: &NSPasteboard) -> Option<Option<Input>> {
     let file = (p.is_absolute() && policy::image_path(p)).then(|| p.to_owned());
     let content = Payload::Text(text, rich.map(|v| v.to_vec()));
     Some(Some(match file {
-        Some(p) => Input::File(p, Some(content)),
+        Some(p) => Input::ImagePath(p, content),
         None => Input::Ready(content),
     }))
 }
@@ -279,7 +362,7 @@ impl Board {
             generation: self.raw.changeCount(),
         }
     }
-    fn current(&self, request: Request) -> bool {
+    pub(super) fn current(&self, request: Request) -> bool {
         request.serial == self.serial && request.generation == self.raw.changeCount()
     }
     pub fn write(&mut self, item: &Payload) -> Result<isize> {
@@ -324,22 +407,36 @@ impl Board {
                 self.generation.own(n);
                 (n, pb.setData_forType(Some(&data), &t))
             }
+            Prepared::Files(files) => {
+                let urls = urls(&files);
+                let objects = urls
+                    .iter()
+                    .map(|u| ProtocolObject::from_ref(&**u))
+                    .collect::<Vec<_>>();
+                let array = NSArray::from_slice(&objects);
+                if !self.current(request) {
+                    return Ok(None);
+                }
+                let cleared = pb.clearContents();
+                self.generation.own(cleared);
+                if !pb.writeObjects(&array) {
+                    return Err("Could not write the file selection".into());
+                }
+                let written = pb.changeCount();
+                // writeObjects may advance changeCount after clearContents.
+                // Verify the ordered URLs before adopting the new generation.
+                let ok = file_paths(pb, true, false)
+                    .is_some_and(|paths| paths.iter().eq(files.items().iter().map(|f| &f.path)));
+                if ok && pb.changeCount() == written {
+                    self.generation.own(written);
+                }
+                (written, ok)
+            }
         };
         if !ok || pb.changeCount() != generation {
             return Err("Clipboard ownership changed".into());
         }
         Ok(Some(generation))
-    }
-    pub fn copy_file(&mut self, path: &Path) -> Result<()> {
-        self.cancel_pending();
-        let u = url(path);
-        let array = NSArray::from_slice(&[ProtocolObject::from_ref(&*u)]);
-        self.raw.clearContents();
-        if !self.raw.writeObjects(&array) {
-            return Err("Could not copy file".into());
-        }
-        self.generation.own(self.raw.changeCount());
-        Ok(())
     }
 }
 impl Drop for Board {
@@ -488,12 +585,21 @@ pub fn check() -> Result<()> {
         b.raw
             .declareTypes_owner(&NSArray::from_retained_slice(&[ns(FILE), ns(TIFF)]), None)
     };
-    let pdf = std::env::temp_dir().join(format!("Pastes-{}.pdf", pastes::id()));
+    let pdf = std::env::temp_dir()
+        .canonicalize()?
+        .join(format!("Pastes-{}.pdf", pastes::id()));
     std::fs::write(&pdf, b"Ordinary file")?;
     b.raw
         .setString_forType(&url(&pdf).absoluteString().unwrap(), &ns(FILE));
     b.raw
         .setData_forType(Some(&NSData::with_bytes(&tiff)), &ns(TIFF));
+    let expected = FileSelection::capture(vec![pdf.clone()])?;
+    assert_eq!(
+        b.poll().unwrap().resolve()?,
+        Payload::Files(expected.clone())
+    );
+    b.write(&Payload::Files(expected))?;
+    assert_eq!(files(&b.raw), std::slice::from_ref(&pdf));
     assert!(b.poll().is_none());
     std::fs::remove_file(pdf)?;
     let path = std::env::temp_dir().join(format!("Pastes-{}.png", pastes::id()));
@@ -509,12 +615,76 @@ pub fn check() -> Result<()> {
     b.raw.setString_forType(&ns(&path.to_string_lossy()), &t);
     assert_eq!(b.poll().unwrap().resolve()?, Payload::Image(png));
     std::fs::remove_file(path)?;
+    check_files(&mut b)?;
     println!(
         "Named pasteboard: delayed RTF, PNG, TIFF, JPEG, Finder URLs, self writes and private markers passed"
     );
     let count = b.raw.changeCount();
     assert!(b.write(&Payload::Image(vec![0, 1])).is_err());
     assert_eq!(b.raw.changeCount(), count);
+    Ok(())
+}
+
+/// Exercise Finder-style URLs on an isolated board. All entries belong to this test.
+fn check_files(b: &mut Board) -> Result<()> {
+    assert!(b.isolated);
+    let root = std::env::temp_dir()
+        .canonicalize()?
+        .join(format!("Pastes-{}", pastes::id()));
+    std::fs::create_dir(&root)?;
+    let paths = ["封面 #2.png", "视频 100%.mov", "相册", "清单.pdf"].map(|name| root.join(name));
+    std::fs::write(
+        &paths[0],
+        include_bytes!("../../assets/AppIcon.iconset/icon_32x32.png"),
+    )?;
+    std::fs::write(&paths[1], include_bytes!("../../tests/fixtures/fade.mov"))?;
+    std::fs::create_dir(&paths[2])?;
+    std::fs::write(&paths[3], b"Document")?;
+    let selection = FileSelection::capture(paths.to_vec())?;
+    let urls = paths.iter().map(|p| url(p)).collect::<Vec<_>>();
+    let writers = urls
+        .iter()
+        .map(|u| ProtocolObject::from_ref(&**u))
+        .collect::<Vec<_>>();
+    b.raw.clearContents();
+    assert!(b.raw.writeObjects(&NSArray::from_slice(&writers)));
+    let payload = b.poll().ok_or("Missing Finder selection")?.resolve()?;
+    assert_eq!(payload, Payload::Files(selection.clone()));
+    b.write(&payload)?;
+    assert_eq!(files(&b.raw), paths);
+    assert!(b.poll().is_none());
+    let names = paths
+        .iter()
+        .map(|p| ns(&p.to_string_lossy()))
+        .collect::<Vec<_>>();
+    let list = NSArray::from_retained_slice(&names);
+    // The legacy pasteboard value is an NSArray containing NSStrings only.
+    unsafe {
+        b.raw
+            .declareTypes_owner(&NSArray::from_retained_slice(&[ns(NAMES)]), None);
+        assert!(b.raw.setPropertyList_forType(&list, &ns(NAMES)));
+    }
+    assert_eq!(
+        b.poll().ok_or("Missing legacy file list")?.resolve()?,
+        payload
+    );
+    let stale = b.request();
+    let prepared = Prepared::new(payload.clone());
+    b.raw.clearContents();
+    b.raw.setString_forType(&ns("Keep this"), &ns(STRING));
+    let generation = b.raw.changeCount();
+    assert!(b.commit(stale, prepared)?.is_none());
+    std::fs::remove_file(&paths[1])?;
+    assert!(b.write(&payload).is_err());
+    assert_eq!(b.raw.changeCount(), generation);
+    assert_eq!(
+        b.raw.stringForType(&ns(STRING)).unwrap().to_string(),
+        "Keep this"
+    );
+    std::fs::remove_dir_all(root)?;
+    println!(
+        "Finder URLs: mixed files, folder, video, legacy list, recopy and missing source passed"
+    );
     Ok(())
 }
 
@@ -549,5 +719,90 @@ fn scaled(data: &[u8], max: isize) -> Result<R<NSBitmapImageRep>> {
             NSBitmapImageRep::alloc(),
             &im,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn file_item(value: &str) -> R<NSPasteboardItem> {
+        let item = NSPasteboardItem::new();
+        assert!(item.setString_forType(&ns(value), &ns(FILE)));
+        item
+    }
+    #[test]
+    fn file_urls_round_trip_special_characters_and_directory_hints() -> Result<()> {
+        let root = std::env::temp_dir().canonicalize()?.join(pastes::id());
+        std::fs::create_dir(&root)?;
+        let paths = ["春游 50% #1 + 🦆.pdf", "文件夹", "视频.MP4", "一\n二.mp3"]
+            .map(|name| root.join(name));
+        for (i, p) in paths.iter().enumerate() {
+            if i == 1 {
+                std::fs::create_dir(p)?;
+            } else {
+                std::fs::write(p, b"test")?;
+            }
+        }
+        let files = FileSelection::capture(paths.to_vec())?;
+        let encoded = urls(&files);
+        assert!(encoded[1].hasDirectoryPath());
+        let items = encoded
+            .iter()
+            .map(|url| file_item(&url.absoluteString().unwrap().to_string()))
+            .collect::<Vec<_>>();
+        let items = NSArray::from_retained_slice(&items);
+        let decoded = selection_paths(&items, true, || None).unwrap();
+        assert_eq!(decoded, paths);
+        let input = Input::Files(decoded);
+        assert!(!input.may_be_image());
+        assert_eq!(input.resolve()?, Payload::Files(files.clone()));
+        assert!(Prepared::new(Payload::Files(files.clone())).is_ok());
+        std::fs::remove_dir_all(root)?;
+        assert!(Prepared::new(Payload::Files(files)).is_err());
+        Ok(())
+    }
+    #[test]
+    fn invalid_or_marked_items_reject_the_entire_file_group() {
+        let first = file_item("file:///tmp/ok.mov");
+        for invalid in [
+            "https://example.org/a.pdf",
+            "file://example.org/doc.pdf",
+            "file:relative.mov",
+        ] {
+            let second = file_item(invalid);
+            let list = NSArray::from_slice(&[&*first, &*second]);
+            assert_eq!(selection_paths(&list, true, || None), Some(vec![]));
+        }
+        for marker in PRIVATE_TYPES {
+            let second = file_item("file:///tmp/private.mov");
+            assert!(second.setString_forType(&ns("1"), &ns(marker)));
+            let list = NSArray::from_slice(&[&*first, &*second]);
+            assert_eq!(
+                selection_paths(&list, true, || panic!("private contents requested")),
+                Some(vec![])
+            );
+        }
+    }
+    #[test]
+    fn multiple_images_and_folders_with_image_suffix_are_file_selections() -> Result<()> {
+        let root = std::env::temp_dir().canonicalize()?.join(pastes::id());
+        std::fs::create_dir(&root)?;
+        let image = root.join("cover.png");
+        let folder = root.join("folder.jpeg");
+        std::fs::create_dir(&folder)?;
+        std::fs::write(
+            &image,
+            include_bytes!("../../assets/AppIcon.iconset/icon_32x32.png"),
+        )?;
+        for paths in [vec![folder.clone()], vec![image.clone(), folder.clone()]] {
+            let expected = FileSelection::capture(paths.clone())?;
+            assert_eq!(Input::Files(paths).resolve()?, Payload::Files(expected));
+        }
+        assert!(matches!(
+            Input::Files(vec![image]).resolve()?,
+            Payload::Image(_)
+        ));
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 }

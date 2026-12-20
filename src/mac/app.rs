@@ -492,7 +492,7 @@ impl App {
                 let collect =
                     self.prefs.enabled && self.prefs.copied && self.snap.library_error.is_none();
                 let title = self.prefs.l("复制的图片", "Copied image").to_owned();
-                let origin = if collect && !self.prefs.isolated {
+                let origin = if collect && !self.prefs.isolated && input.may_be_image() {
                     source::Request::current(self.source_click.take())
                 } else {
                     None
@@ -503,6 +503,10 @@ impl App {
                     move |s| {
                         let bytes = match input.resolve()? {
                             Payload::Image(b) => b,
+                            Payload::Files(files) => {
+                                s.history.add_files(&files, limit)?;
+                                return Ok((None, None, None));
+                            }
                             Payload::Text(s0, r) => {
                                 s.history.add_text(&s0, r.as_deref(), limit)?;
                                 return Ok((None, None, None));
@@ -558,6 +562,37 @@ impl App {
         self.render_history();
         self.history.show(mouse, anchor);
     }
+    fn file_unavailable(&self) -> &'static str {
+        self.prefs
+            .l("原项目不可用，请重新复制", "Item unavailable. Copy again.")
+    }
+    fn reveal_files(&mut self, key: String) {
+        self.focus.cancel();
+        let request = self.board.request();
+        self.queue(
+            false,
+            move |s| {
+                let Payload::Files(files) = s.history.detail(&key)? else {
+                    return Err("Expected a file selection".into());
+                };
+                files.check_available()?;
+                Ok(files)
+            },
+            move |a, result| {
+                if !a.board.current(request) {
+                    return;
+                }
+                match result {
+                    Ok(files) if !a.prefs.isolated => {
+                        let urls = NSArray::from_retained_slice(&board::urls(&files));
+                        NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&urls);
+                    }
+                    Ok(_) => (),
+                    Err(_) => a.note(a.file_unavailable()),
+                }
+            },
+        );
+    }
     fn history_copy(&mut self, key: String, paste: bool) {
         // A pinned panel may stay open across app switches. Capture the current
         // destination now, never at the end of the asynchronous SQLite read.
@@ -576,9 +611,15 @@ impl App {
             None,
         );
         let request = self.board.request();
+        let unavailable = self.file_unavailable();
         self.queue(
             false,
-            move |s| board::Prepared::new(s.history.detail(&key)?),
+            move |s| {
+                let payload = s.history.detail(&key)?;
+                let files = matches!(payload, Payload::Files(_));
+                board::Prepared::new(payload)
+                    .map_err(|e| if files { unavailable.into() } else { e })
+            },
             move |a, r| {
                 if paste && intent.is_some_and(|i| !a.focus.current(i)) {
                     a.trace.event("paste_cancelled", target, None);
@@ -787,28 +828,31 @@ impl App {
             Mouse::Right => {
                 if let Some(Cmd::Paste(key)) = command {
                     let pref = self.prefs.clone();
-                    let pinned = self
-                        .snap
-                        .history
-                        .iter()
-                        .find(|i| i.id == key)
-                        .is_some_and(|i| i.pinned);
-                    self.menu(
-                        id,
-                        vec![
-                            (pref.l("复制", "Copy"), Cmd::CopyHistory(key.clone())),
-                            (
-                                if pinned {
-                                    pref.l("取消固定", "Unpin")
-                                } else {
-                                    pref.l("固定", "Pin")
-                                },
-                                Cmd::PinHistory(key.clone()),
-                            ),
-                            (pref.l("删除", "Delete"), Cmd::DeleteHistory(key)),
-                        ],
-                        Some(rp(NSEvent::mouseLocation())),
-                    )
+                    let Some(item) = self.snap.history.iter().find(|i| i.id == key) else {
+                        return Ok(());
+                    };
+                    let mut entries = vec![(pref.l("复制", "Copy"), Cmd::CopyHistory(key.clone()))];
+                    if let Some(files) = &item.files {
+                        let copy = if files.items().len() == 1 {
+                            pref.l("复制路径", "Copy Path")
+                        } else {
+                            pref.l("复制全部路径", "Copy All Paths")
+                        };
+                        entries.push((copy, Cmd::CopyPaths(key.clone())));
+                        entries.push((
+                            pref.l("在访达中显示", "Show in Finder"),
+                            Cmd::RevealFiles(key.clone()),
+                        ));
+                        entries.push(("", Cmd::Noop));
+                    }
+                    let pin = if item.pinned {
+                        pref.l("取消固定", "Unpin")
+                    } else {
+                        pref.l("固定", "Pin")
+                    };
+                    entries.push((pin, Cmd::PinHistory(key.clone())));
+                    entries.push((pref.l("删除记录", "Delete Record"), Cmd::DeleteHistory(key)));
+                    self.menu(id, entries, Some(rp(NSEvent::mouseLocation())))
                 }
             }
             Mouse::Scroll => {
@@ -832,6 +876,12 @@ impl App {
         if let Some(index) = self.settings.recording {
             self.receive_key(index, b);
             return Ok(());
+        }
+        if id == Id::Settings
+            && b.mods == CMD
+            && let Some(page) = panels::Page::shortcut(b.code)
+        {
+            return self.command(id, Cmd::SettingsPage(page));
         }
         let cmd = match (id, b.code, b.mods) {
             (Id::History, 53, _) if !self.history.query.is_empty() => Cmd::ClearSearch,
@@ -870,6 +920,17 @@ impl App {
                 self.settings
                     .render(&p, self.updater.as_ref(), &self.notice);
                 self.settings.win.show(true);
+            }
+            Cmd::SettingsPage(page) => {
+                if self.settings.page != page {
+                    if self.settings.recording.is_some() {
+                        self.record(None);
+                    }
+                    self.settings.select(page);
+                    self.notice.clear();
+                    self.settings
+                        .render(&p, self.updater.as_ref(), &self.notice);
+                }
             }
             Cmd::Close => match id {
                 Id::History => {
@@ -927,8 +988,8 @@ impl App {
                         &p,
                         l("清除未固定的历史？", "Clear unpinned history?"),
                         l(
-                            "已固定的记录和图片架不会改变。",
-                            "Pinned records and the capture shelf are kept.",
+                            "已固定的记录、图片架和原文件不会改变。",
+                            "Pinned records, shelf items and original files are kept.",
                         ),
                         l("清除", "Clear"),
                     )
@@ -938,6 +999,20 @@ impl App {
             }
             Cmd::Paste(k) => self.history_copy(k, true),
             Cmd::CopyHistory(k) => self.history_copy(k, false),
+            Cmd::RevealFiles(k) => self.reveal_files(k),
+            Cmd::CopyPaths(k) => {
+                self.focus.cancel();
+                if let Some(files) = self
+                    .snap
+                    .history
+                    .iter()
+                    .find(|item| item.id == k)
+                    .and_then(|item| item.files.as_ref())
+                {
+                    self.board.write(&Payload::Text(files.path_text(), None))?;
+                    self.note(l("已复制路径", "Copied paths"));
+                }
+            }
             Cmd::PinHistory(k) => self.edit_data(move |s| s.history.pin(&k)),
             Cmd::DeleteHistory(k) => self.edit_data(move |s| s.history.delete(&k)),
             Cmd::SolidPanels => {
@@ -978,11 +1053,16 @@ impl App {
                 self.refresh()
             }
             Cmd::RevealApp => access::reveal(&p),
+            Cmd::Project => {
+                if !p.isolated {
+                    system::open_url(env!("CARGO_PKG_REPOSITORY"));
+                }
+            }
             Cmd::Update => {
                 if let Some(u) = &self.updater {
                     u.check()
                 } else if !p.isolated {
-                    system::open_url("https://github.com/flow2dream/pastes")
+                    system::open_url(env!("CARGO_PKG_REPOSITORY"))
                 }
             }
             Cmd::AutoUpdate => {

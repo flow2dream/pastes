@@ -1,41 +1,43 @@
 # <img src="assets/AppIcon.iconset/icon_128x128.png" width="48" alt="" /> Pastes for macOS · Rust
 
-[中文说明](README_CN.md) · [Implementation and verification](docs/RUST.md) · [1.3.1 changes](docs/RELEASE-v1.3.1.md) · [Downloads](https://github.com/flow2dream/pastes/releases/latest)
+[中文说明](README_CN.md) · [Implementation and verification](docs/RUST.md) · [1.5.0 changes](docs/RELEASE-v1.5.0.md) · [Downloads](https://github.com/flow2dream/pastes/releases/latest)
 
-Pastes keeps searchable clipboard history in the menu bar. Hang copied images and imported videos at the top of a display, annotate a screenshot or pull down a reference image that floats above your work.
+Pastes keeps searchable clipboard history for text, images, files, folders and videos in the macOS menu bar. Hang copied images and imported videos at the top of a display, annotate a screenshot or pull down a reference image that floats above your work.
 
 The Rust rewrite is based on [Pastes 1.2.1](https://github.com/flow2dream/pastes/tree/10532c9f915acd7b7663db7f921d814bab05d9b1). It uses Rust 2024, native AppKit panels, ScreenCaptureKit, AVFoundation, AVKit and system SQLite.
 
-**[Download Pastes 1.3.1 (build 15)](https://github.com/flow2dream/pastes/releases/download/v1.3.1/Pastes-1.3.1-arm64.dmg)** · Apple Silicon · macOS 26.0 or later · [SHA256SUMS](https://github.com/flow2dream/pastes/releases/download/v1.3.1/SHA256SUMS)
+**[Download the stable release, Pastes 1.5.0 (build 17)](https://github.com/flow2dream/pastes/releases/download/v1.5.0/Pastes-1.5.0-arm64.dmg)** · Apple Silicon · macOS 26.0 or later · [SHA256SUMS](https://github.com/flow2dream/pastes/releases/download/v1.5.0/SHA256SUMS)
 
-History and Settings share a rounded edge with transparent corners and no outer shadow. The history window fits the matching records, with pinned and recent items grouped separately. Search stays at the top as results change. Multi-line previews show up to two lines. Clicking a row pastes the full item.
+**Pastes 1.5.0** adds Finder selections to the duck-themed history panel. A group stays in order even when you search for one of its members. The screenshots below use sample files in the trial build.
+
+<img src="docs/images/pastes-files.png" width="400" alt="Files, folders, video, PDF, audio, archive and a grouped selection" />
+
+[Video search results](docs/images/pastes-files-search.png) · [Text history in dark mode](docs/images/pastes-dark.png)
 
 Open Settings and switch on **Solid panels** to hide the document behind history and settings. This preference is local to Pastes. The default frosted panels also become opaque when macOS Reduce Transparency or Increase Contrast is enabled. The previews use synthetic data, backgrounds and permission states.
-
-![Clipboard history in dark mode](docs/images/pastes-dark.png)
 
 [History and settings over a white background](docs/images/pastes-white.png)
 
 ## Install or upgrade
 
 1. Save pending edits and temporary screenshots. Quit the old app from the Pastes menu bar icon. Open the DMG, drag `Pastes.app` into Applications and launch it there.
-2. The production app keeps the SQLite database and capture shelf from 1.2.1 and 1.3.0. [Back up the data directory](#data-and-privacy) before upgrading. Trial data stays separate.
+2. The production app keeps the SQLite database and capture shelf from 1.2.1, 1.3.0 and 1.3.1. [Back up the data directory](#data-and-privacy) before upgrading. Trial data stays separate.
 3. Click the duck in the menu bar to open history. Right-click to capture, import, show the shelf, open settings or quit.
 
-The app uses the same Apple Development certificate as 1.2.1 and has no Developer ID notarization. To verify the download, put the DMG and checksum file in one folder and run `shasum -a 256 --check SHA256SUMS`.
+The app uses the same Apple Development certificate as 1.3.1 and has no Developer ID notarization. To verify the download, put the DMG and checksum file in one folder and run `shasum -a 256 --check SHA256SUMS`.
 
-To **upgrade to 1.3.1**, download the DMG from [GitHub Releases](https://github.com/flow2dream/pastes/releases/tag/v1.3.1). In production builds, Settings → Check for Updates reads the [Sparkle feed](appcast.xml) and lets you review signed updates before installing them. Trial and debug builds have update checks disabled.
+To **upgrade to 1.5.0**, download the DMG from [GitHub Releases](https://github.com/flow2dream/pastes/releases/tag/v1.5.0). Settings → About → Check now lists signed updates from the [Sparkle feed](appcast.xml). If your version does not offer this release in the app, use the DMG above. Trial and debug builds have update checks disabled.
 
 ### Production and trial builds
 
-Following the [build instructions](#build-and-test) with `make run` opens **Pastes Rust 1.3.1.app**, a separate trial build. The table lists the default shortcuts and identifiers for each build.
+Following the [build instructions](#build-and-test) with `make run` opens **Pastes Rust 1.5.0.app**, a separate trial build. The table lists the default shortcuts and identifiers for each build.
 
 | Action | Pastes Rust trial | Pastes production |
 | --- | --- | --- |
 | History | ⌘⌥⇧V | ⌘⇧V |
 | Shelf | ⌃⌥⇧T | ⌃⌥T |
 | Screenshot | ⌃⌥⇧S | ⌃⌥S |
-| Bundle ID | `com.pastes.app.pastes.rust.trial.1.3.1` | `com.pastes.app.pastes` |
+| Bundle ID | `com.pastes.app.pastes.rust.trial.1.5.0` | `com.pastes.app.pastes` |
 | Preferences | `com.pastes.app.pastes.rust` | `com.pastes.app.pastes` |
 | Data directory | `com.pastes.app.pastes.dev` | `com.pastes.app.pastes` |
 | Software updates | Disabled | Sparkle 2.10.1 |
@@ -44,7 +46,7 @@ Both apps use the system clipboard. Their histories, media, preferences and perm
 
 ### Enable one-click paste
 
-Click **Enable auto-paste** at the bottom of history, then allow **Pastes** (or **Pastes Rust 1.3.1** for the trial) under Privacy & Security → Accessibility. If macOS asks, quit and reopen this version. Right-click the Pastes menu bar icon to open Settings. The Auto-paste and Screen capture cards at the top show each grant. Show in Finder locates the running build. Screen Recording is a separate permission used for screenshots. Each versioned trial has its own privacy entry and keeps the earlier trial’s data and preferences. Rebuilding an ad hoc signed app may invalidate its grants.
+Click **Enable auto-paste** at the bottom of history, then allow **Pastes** (or **Pastes Rust 1.5.0** for the trial) under Privacy & Security → Accessibility. If macOS asks, quit and reopen this version. Right-click the Pastes menu bar icon and open Settings → General. Auto-paste and Screen capture show their respective permissions. Show in Finder locates the running build. Screen Recording is a separate permission used for screenshots. Each versioned trial has its own privacy entry and keeps the earlier trial’s data and preferences. Rebuilding an ad hoc signed app may invalidate its grants.
 
 The debug app is named **Pastes Rust Debug**. Its bundle identifier, preferences and data directory use `com.pastes.app.pastes.rust.debug`.
 
@@ -54,13 +56,23 @@ The debug app is named **Pastes Rust Debug**. Its bundle identifier, preferences
 
 Place the cursor in the destination, click the Pastes menu bar icon, then click a history row to paste at the cursor or replace the selection. Click the search field or use ⌘⇧V (⌘⌥⇧V in the trial) to start typing a query. Return pastes the first match. Right-click and choose Copy to leave the destination unchanged. The context menu also offers pin and delete. Use the panel pin to keep the window open. Clearing history removes only unpinned records. The default history limit of 20 includes pinned records. Pins survive trimming. Set the limit to zero for unlimited history.
 
-Plain text, RTF, clipboard pixels and Finder image files are supported. Ordinary file thumbnails are skipped. If Accessibility access is missing, history offers an enable button and still copies the item. Switching apps, clicking elsewhere or changing the clipboard cancels a pending paste.
+Plain text, RTF, clipboard pixels and Finder image files are supported. File URLs take precedence over thumbnail previews. If Accessibility access is missing, history offers an enable button and still copies the item. Switching apps, clicking elsewhere or changing the clipboard cancels a pending paste.
+
+### Files and folders
+
+1. Select files, folders, videos, audio, archives or a mix in Finder and press ⌘C.
+2. Focus a destination folder or an app that accepts file attachments. Open Pastes and search by filename, extension, path or type such as “Video” or “Folder”.
+3. Click to paste the entire selection in its original order. A matching member can appear as the title of a group. The count below it indicates how many items will be pasted. Right-click for Copy, Copy Path or Copy All Paths, and Show in Finder.
+
+File records store local paths, types and file sizes at copy time. Pasting uses the current contents at those paths. Pastes does not traverse directories or duplicate video files. Pinning a record does not back up the originals. When a source is missing or inaccessible, Pastes cancels the entire paste and prompts you to copy again. Deleting history leaves the originals intact.
+
+One decodable image still follows the image history and shelf preferences. Multiple images and mixed selections remain files. For a text-only destination, copy paths as newline-separated text. Video clips that lack local file URLs must be exported first.
 
 ### Capture shelf
 
 ![Pastes shelf with synthetic media](docs/images/pastes-shelf.png)
 
-Enable the shelf in Settings. Reveal it with the keyboard or menu bar. Hovering over the top edge alone never opens it. Add items by copying images, dropping files, selecting Import, or using the **Add to Pastes Capture Shelf** Finder service. The trial service includes “Pastes Rust 1.3.1” in its name. Service imports are pinned.
+Enable the shelf in Settings → Shelf. Reveal it with the keyboard or menu bar. Hovering over the top edge alone never opens it. Add items by copying images, dropping files, selecting Import, or using the **Add to Pastes Capture Shelf** Finder service. The trial service includes “Pastes Rust 1.5.0” in its name. Service imports are pinned.
 
 - Hover over an image to preview. Click to copy, double-click to open, long-press to edit, or right-click for more actions. Delete removes the selected card. Use ⌘Z to undo a single removal or an entire left/right batch, including pinned items. Esc dismisses the shelf.
 - Dragging out supplies a disposable file copy. Moving that copy in Finder or sending it to Trash removes the corresponding shelf item. Purge removed files to free their disk space permanently. Imported originals and clipboard history remain independent.
@@ -85,7 +97,9 @@ In the shelf image editor, ⌘S updates the managed item while preserving its pi
 
 ### Settings and permissions
 
-![Settings and permissions](docs/images/pastes-settings-en.png)
+In Settings, click a tab or press ⌘1 through ⌘4 to switch between General, Shelf, Shortcuts and About. General shows permissions and language. Shelf controls media sources and retention. In Shortcuts, click a row to record a new binding. Changing tabs cancels the recording. About shows the version and project page.
+
+<img src="docs/images/pastes-settings-en.png" width="488" alt="General settings and permissions" />
 
 [Shortcut controls](docs/images/pastes-shortcuts.png) · [Search](docs/images/pastes-search.png) · [Floating image](docs/images/pastes-floating.png)
 
@@ -117,10 +131,10 @@ make run
 | `make run` | Build and open the optimized Pastes Rust trial |
 | `make run-debug` | Run Pastes Rust Debug with its own identity |
 | `make permissions` | Check the existing trial through LaunchServices without rebuilding, prompting, pasting or capturing |
-| `make release` | Optimized `build/Release/Pastes Rust 1.3.1.app` |
+| `make release` | Optimized `build/Release/Pastes Rust 1.5.0.app` |
 | `make distribution` | `build/Distribution/Pastes.app` with verified Sparkle framework |
 | `make package-dev` | Signed development ZIP, re-extracted for verification, plus SHA-256 file |
-| `make package` | arm64 DMG and `SHA256SUMS` under `build/releases/v1.3.1/` |
+| `make package` | arm64 DMG and `SHA256SUMS` under `build/releases/v1.5.0/` |
 | `make check` | Formatting and Clippy with warnings as errors |
 | `make test-core` | Rust tests and offline validator tests |
 | `make test-native` | Development bundle, signatures, native event loop and isolated fixtures |

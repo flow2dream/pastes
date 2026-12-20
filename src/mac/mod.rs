@@ -7,7 +7,13 @@ use objc2::{
 };
 use objc2_app_kit::*;
 use objc2_foundation::*;
-use pastes::{Result, geometry::*, history::Payload, policy::*};
+use pastes::{
+    Result,
+    files::{FileKind, FileSelection},
+    geometry::*,
+    history::Payload,
+    policy::*,
+};
 use std::path::{Path, PathBuf};
 mod board;
 mod hotkeys;
@@ -84,12 +90,15 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 mod draw;
+mod duck;
+use duck::{Duck, NAVY, SUN};
 mod glass;
 use draw::{BLACK, BLUE, Color, RED, Scene, Theme, WHITE};
 #[derive(Debug, Clone, PartialEq)]
 enum Cmd {
     History,
     Settings,
+    SettingsPage(panels::Page),
     Shelf,
     Shot,
     Quit,
@@ -100,6 +109,8 @@ enum Cmd {
     PinHistory(String),
     DeleteHistory(String),
     CopyHistory(String),
+    CopyPaths(String),
+    RevealFiles(String),
     FocusSearch,
     ClearSearch,
     Toggle(&'static str),
@@ -113,6 +124,7 @@ enum Cmd {
     RevealApp,
     Login,
     Update,
+    Project,
     Language,
     SolidPanels,
     ResetKeys,

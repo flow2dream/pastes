@@ -398,8 +398,8 @@ pub struct Window {
 impl Window {
     pub fn new(id: Id, frame: Rect) -> Self {
         // AppKit draws the window shadow outside the content layer's mask.
-        // The history and settings panels use their own inset rim instead.
-        let shadow = matches!(id, Id::Movie(_) | Id::ZoomLog | Id::Preview);
+        // Our continuous rounded panels provide their own inset rim.
+        let shadow = matches!(id, Id::Preview);
         let artwork = matches!(id, Id::Editor(_) | Id::Floating(_));
         let passive = matches!(id, Id::Preview | Id::Flight(_));
         let mask = if id == Id::Settings {
@@ -450,7 +450,7 @@ impl Window {
             // The native glass behind them samples the desktop without any
             // screen capture. The canvas keeps all mouse and keyboard handling.
             let host = NSView::initWithFrame(NSView::alloc(mt()), nr(bounds));
-            if matches!(id, Id::History | Id::Settings) {
+            if matches!(id, Id::History | Id::Settings | Id::Movie(_) | Id::ZoomLog) {
                 // Diffuse the other app as a single surface, including space
                 // between groups and the footer of a non-key history window.
                 panel_surface = Some(glass::install_panel(&host, bounds));

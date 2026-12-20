@@ -46,8 +46,9 @@ export PASTES_DEBUG_DATA_DIRECTORY="$work/should-not-exist" PASTES_ZOOM_TRACE=1
 "$bin" --integration-test
 "$bin" --self-test "$work/previews"
 test ! -e "$PASTES_DEBUG_DATA_DIRECTORY"
-for preview in history history-four history-restored history-permission history-empty history-solid history-scrolled dark search search-empty \
-        settings settings-en settings-small settings-allowed settings-contrast shortcuts zoom-log \
+for preview in history history-four history-restored history-permission history-empty history-solid history-scrolled history-files history-files-search dark search search-empty \
+        settings settings-en settings-small settings-allowed settings-contrast settings-shelf settings-about settings-keys \
+        settings-recording about-en shortcuts zoom-log \
         shelf shelf-empty shelf-drop shelf-mixed shelf-editor screenshot screenshot-start \
         annotation-editor annotation-saving annotated floating floating-editor movie movie-floating; do
     test -s "$work/previews/$preview.png"

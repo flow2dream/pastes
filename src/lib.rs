@@ -1,5 +1,6 @@
 //! Shared rules and persistence. No AppKit objects enter this crate.
 pub mod annotation;
+pub mod files;
 pub mod geometry;
 pub mod history;
 pub mod library;

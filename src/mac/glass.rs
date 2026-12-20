@@ -4,7 +4,7 @@ use super::*;
 use draw::Paint;
 use std::cell::RefCell;
 
-/// Use a single full-size glass layer for the two panels. The host follows
+/// Use one frosted layer per continuous panel. The host follows
 /// system appearance, including when history opens without taking focus.
 pub(super) fn install_panel(host: &NSView, bounds: Rect) -> R<NSGlassEffectView> {
     host.setWantsLayer(true);

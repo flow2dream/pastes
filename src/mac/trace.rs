@@ -131,40 +131,51 @@ impl ZoomLog {
         self.render(p)
     }
     pub(super) fn render(&mut self, p: &Prefs) {
-        let t = Theme::current();
+        let t = panels::Palette::for_panels(Theme::current(), false);
         let b = self.win.bounds();
         let mut s = Scene::default();
-        t.panel(&mut s, b);
-        let top = b.h - 57.;
-        let title = rect(13., top, b.w - 177., 44.);
-        s.capsule(title, t.card);
-        s.disc(
-            rect(title.x + 6., top + 6., 32., 32.),
-            "waveform.path.ecg",
-            BLUE,
-        );
+        t.base(&mut s, b);
+        let top = b.h - 51.;
+        s.duck(rect(16., top - 1., 49., 40.), Duck::Head);
         s.text(
-            rect(title.x + 48., top, title.w - 64., title.h),
+            rect(76., top, b.w - 240., 38.),
             p.l("缩放实时日志", "Live zoom log"),
-            16.,
-            0.37,
-            WHITE,
+            17.,
+            0.38,
+            t.ink,
         );
         for (offset, icon, cmd, title) in [
-            (161., "trash", Cmd::LogClear, p.l("清空", "Clear")),
-            (109., "doc.on.doc", Cmd::LogCopy, p.l("复制", "Copy")),
-            (57., "xmark", Cmd::Close, p.l("关闭", "Close")),
+            (144., "trash", Cmd::LogClear, p.l("清空", "Clear")),
+            (98., "doc.on.doc", Cmd::LogCopy, p.l("复制", "Copy")),
+            (52., "xmark", Cmd::Close, p.l("关闭", "Close")),
         ] {
-            let r = rect(b.w - offset, top, 44., 44.);
-            s.capsule(r, t.card);
-            s.icon(r.inset(13.), icon, WHITE);
+            let r = rect(b.w - offset, top, 38., 38.);
+            if cmd == Cmd::LogCopy {
+                s.sunny(r, 14., false);
+                s.icon(r.inset(10.), icon, NAVY);
+            } else {
+                t.button(&mut s, r, false);
+                s.icon(r.inset(11.), icon, t.ink);
+            }
             s.hit(r, cmd, title);
         }
-        let log = rect(13., 59., b.w - 26., top - 69.);
-        s.glass(log, 28., t.badge());
+        let log = rect(14., 52., b.w - 28., top - 65.);
+        t.surface(&mut s, log, 17.);
         let height = (log.h - 24.) / Self::ROWS as f64;
         let start = self.lines.len().saturating_sub(Self::ROWS + self.scroll);
         for (index, line) in self.lines.iter().skip(start).take(Self::ROWS).enumerate() {
+            if index % 2 == 0 {
+                s.fill(
+                    rect(
+                        log.x + 7.,
+                        log.top() - 12. - (index + 1) as f64 * height,
+                        log.w - 14.,
+                        height,
+                    ),
+                    5.,
+                    t.hover,
+                );
+            }
             s.text(
                 rect(
                     log.x + 18.,
@@ -175,7 +186,7 @@ impl ZoomLog {
                 line,
                 12.,
                 0.,
-                WHITE,
+                t.ink,
             );
         }
         if self.lines.is_empty() {
@@ -194,10 +205,15 @@ impl ZoomLog {
             p.l("保留", "Retained"),
             self.lines.len()
         );
-        let footer = rect(13., 13., draw::text_width(&count, 12., 0.23) + 34., 36.);
-        s.capsule(footer, t.badge());
-        s.center(footer, count, 12., 0.23, WHITE);
-        self.win.view.set(s);
+        s.icon(rect(22., 17., 18., 18.), "waveform.path.ecg", t.accent);
+        s.text(
+            rect(50., 9., b.w - 72., 34.),
+            count,
+            12.5,
+            0.24,
+            t.secondary,
+        );
+        self.win.set_panel(s, t.theme.solid);
         self.dirty = false;
         self.rendered = Instant::now();
     }

@@ -273,7 +273,10 @@ impl Hooks {
                         std::ptr::null_mut()
                     } else if let Some(id) = key
                         && (matches!(id, Id::History | Id::Settings)
-                            && ((b.mods == CMD && b.code == 13)
+                            && ((id == Id::Settings
+                                && b.mods == CMD
+                                && panels::Page::shortcut(b.code).is_some())
+                                || (b.mods == CMD && b.code == 13)
                                 || b.code == 53
                                 || b.code == 36
                                 || b.code == 76))
@@ -355,13 +358,15 @@ pub(super) fn menu_symbol(cmd: &Cmd) -> Option<&'static str> {
     use pastes::library::Remove;
     Some(match cmd {
         Cmd::History => "doc.on.clipboard",
-        Cmd::Shot => "viewfinder",
+        Cmd::Shot => "camera",
         Cmd::Shelf | Cmd::Return => "photo.stack",
         Cmd::Import => "plus",
         Cmd::Settings => "gearshape",
         Cmd::Quit => "power",
         Cmd::LogShow => "waveform.path.ecg",
         Cmd::MediaCopy(_) | Cmd::CopyHistory(_) | Cmd::CopyFloat => "doc.on.doc",
+        Cmd::CopyPaths(_) => "link",
+        Cmd::RevealFiles(_) => "folder",
         Cmd::MediaPin(_) | Cmd::PinHistory(_) => "pin",
         Cmd::Destroy | Cmd::DeleteHistory(_) | Cmd::Remove(_, Remove::One) => "trash",
         Cmd::Remove(_, Remove::Left) => "arrow.left.to.line",
@@ -385,7 +390,9 @@ impl App {
                 continue;
             }
             let item = self.hub.menu_item(title, self.context.len());
-            if let Some(symbol) = menu_symbol(&cmd)
+            if cmd == Cmd::History {
+                item.setImage(Some(&Duck::menu_image()));
+            } else if let Some(symbol) = menu_symbol(&cmd)
                 && let Some(icon) =
                     NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(symbol), None)
             {

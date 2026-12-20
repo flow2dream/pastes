@@ -1,5 +1,5 @@
 //! v1.1+ SQLite layout. List refreshes never materialize image or RTF payloads.
-use crate::{Result, id, now};
+use crate::{Result, files::FileSelection, id, now};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
@@ -13,11 +13,13 @@ pub struct Summary {
     pub pinned: bool,
     pub image: bool,
     pub rich: bool,
+    pub files: Option<FileSelection>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Payload {
     Text(String, Option<Vec<u8>>),
     Image(Vec<u8>),
+    Files(FileSelection),
 }
 
 pub struct History {
@@ -53,6 +55,15 @@ impl History {
             is_image INTEGER NOT NULL CHECK(is_image IN (0,1)));
             CREATE INDEX IF NOT EXISTS clipboard_items_timestamp ON clipboard_items(timestamp);",
         )?;
+        // Existing text, image and RTF rows remain untouched. Avoid treating a
+        // plain path (or an old row containing JSON) as a file selection.
+        let has_files: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('clipboard_items') WHERE name='file_refs')",
+            [], |r| r.get(0),
+        )?;
+        if !has_files {
+            tx.execute_batch("ALTER TABLE clipboard_items ADD COLUMN file_refs TEXT")?;
+        }
         let validated = Some(Self::select(&tx)?);
         tx.commit()?;
         Ok(Self { db, validated })
@@ -60,7 +71,7 @@ impl History {
     fn select(conn: &Connection) -> Result<Vec<Summary>> {
         let mut st = conn.prepare(
             "SELECT id, content, timestamp, is_pinned, is_image,
-            rtf_data IS NOT NULL, typeof(image_data), typeof(rtf_data)
+            rtf_data IS NOT NULL, typeof(image_data), typeof(rtf_data), file_refs
             FROM clipboard_items ORDER BY timestamp DESC,rowid DESC",
         )?;
         let mut rows = st.query([])?;
@@ -80,13 +91,26 @@ impl History {
             {
                 return Err("Invalid history record".into());
             }
+            let content: String = row.get(1)?;
+            let rich: bool = row.get(5)?;
+            let files = row
+                .get_ref(8)?
+                .as_str_or_null()?
+                .map(FileSelection::decode)
+                .transpose()?;
+            if let Some(ref selection) = files
+                && (image == 1 || rich || selection.path_text() != content)
+            {
+                return Err("Inconsistent file selection in history".into());
+            }
             result.push(Summary {
                 id,
-                content: row.get(1)?,
+                content,
                 timestamp,
                 pinned: pin == 1,
                 image: image == 1,
-                rich: row.get(5)?,
+                rich,
+                files,
             });
         }
         Ok(result)
@@ -100,17 +124,19 @@ impl History {
         Self::select(&self.db)
     }
     pub fn detail(&self, key: &str) -> Result<Payload> {
-        Ok(self.db.query_row(
-            "SELECT content,image_data,rtf_data,is_image FROM clipboard_items WHERE id=?1",
-            [key],
-            |r| {
-                if r.get::<_, bool>(3)? {
-                    Ok(Payload::Image(r.get(1)?))
-                } else {
-                    Ok(Payload::Text(r.get(0)?, r.get(2)?))
-                }
-            },
-        )?)
+        let mut stmt = self.db.prepare(
+            "SELECT content,image_data,rtf_data,is_image,file_refs FROM clipboard_items WHERE id=?1",
+        )?;
+        let mut rows = stmt.query([key])?;
+        let row = rows.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        if let Some(data) = row.get_ref(4)?.as_str_or_null()? {
+            return Ok(Payload::Files(FileSelection::decode(data)?));
+        }
+        if row.get::<_, bool>(3)? {
+            Ok(Payload::Image(row.get(1)?))
+        } else {
+            Ok(Payload::Text(row.get(0)?, row.get(2)?))
+        }
     }
     pub fn contains(&self, key: &str) -> Result<bool> {
         Ok(self.db.query_row(
@@ -151,7 +177,7 @@ impl History {
             let time = now();
             let changed = tx.execute(
                 "UPDATE clipboard_items SET timestamp=?1, rtf_data=coalesce(?2,rtf_data)
-                 WHERE id=(SELECT id FROM clipboard_items WHERE content=?3 AND is_image=0
+                 WHERE id=(SELECT id FROM clipboard_items WHERE content=?3 AND is_image=0 AND file_refs IS NULL
                            ORDER BY timestamp DESC, rowid DESC LIMIT 1)",
                 params![time, rtf, text],
             )?;
@@ -163,6 +189,40 @@ impl History {
                 )?;
             }
             Self::prune(tx, limit)
+        })
+    }
+    pub fn add_files(&mut self, selection: &FileSelection, limit: i64) -> Result<String> {
+        let content = selection.path_text();
+        let data = selection.encode()?;
+        self.write(|tx| {
+            let mut stmt = tx.prepare(
+                "SELECT id,file_refs FROM clipboard_items WHERE file_refs IS NOT NULL AND content=?1",
+            )?;
+            let mut rows = stmt.query([&content])?;
+            let mut existing = None;
+            // The same paths can be recopied after editing. Refresh metadata
+            // and keep pins. A newline inside a filename must not merge groups.
+            while let Some(row) = rows.next()? {
+                if FileSelection::decode(row.get_ref(1)?.as_str()?)?.same_paths(selection) {
+                    existing = Some(row.get::<_, String>(0)?);
+                    break;
+                }
+            }
+            drop(rows);
+            let key = if let Some(key) = existing {
+                tx.execute("UPDATE clipboard_items SET timestamp=?1,file_refs=?2 WHERE id=?3",
+                    params![now(), data, key])?;
+                key
+            } else {
+                let key = id();
+                tx.execute(
+                    "INSERT INTO clipboard_items(id,content,file_refs,timestamp,is_pinned,is_image)
+                     VALUES(?1,?2,?3,?4,0,0)",params![key,content,data,now()],
+                )?;
+                key
+            };
+            Self::prune(tx, limit)?;
+            Ok(key)
         })
     }
     /// Ordinary copies deduplicate on exact bytes. Edited snapshots intentionally keep independent identities.

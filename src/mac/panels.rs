@@ -86,10 +86,36 @@ fn hovered(win: &Window, r: Rect) -> bool {
 mod style;
 pub(super) use style::{Palette, RADIUS as PANEL_RADIUS, RIM as PANEL_RIM};
 
-fn section(s: &mut Scene, palette: Palette, r: Rect, title: &str, icon: &'static str) {
-    let c = palette.secondary;
+fn section(
+    s: &mut Scene,
+    palette: Palette,
+    r: Rect,
+    title: &str,
+    icon: &'static str,
+    count: usize,
+) {
+    let pin = icon == "pin.fill";
+    let c = if pin { palette.gold } else { palette.accent };
     s.icon(rect(r.x, r.center().y - 7., 14., 14.), icon, c);
-    s.text(rect(r.x + 20., r.y, r.w - 20., r.h), title, 13., 0.30, c);
+    let w = draw::text_width(title, 13., 0.32) + 2.;
+    s.text(rect(r.x + 20., r.y, w, r.h), title, 13., 0.32, palette.ink);
+    let count = count.to_string();
+    let pill = rect(
+        r.x + 27. + w,
+        r.center().y - 9.,
+        (draw::text_width(&count, 11., 0.33) + 12.).max(20.),
+        18.,
+    );
+    s.fill(
+        pill,
+        9.,
+        if pin {
+            SUN.a(if palette.theme.dark { 0.16 } else { 0.46 })
+        } else {
+            palette.hover
+        },
+    );
+    s.center(pill, count, 11., 0.33, c);
 }
 fn search_appearance(field: &NSTextField, text: &str, palette: Palette) {
     field.setTextColor(Some(&palette.ink.native()));
@@ -111,21 +137,30 @@ fn search_appearance(field: &NSTextField, text: &str, palette: Palette) {
     }
 }
 const HISTORY_WIDTH: f64 = 440.;
-const MAX_HEIGHT: f64 = 602.;
+const MAX_HEIGHT: f64 = 636.;
 const EDGE: f64 = 14.;
-const BAR_BOTTOM: f64 = 59.;
-const TOP: f64 = BAR_BOTTOM + 8.;
-const BOTTOM: f64 = 56.;
-pub(super) const ROW: f64 = 64.;
-const SECTION: f64 = 30.;
-const GROUP_GAP: f64 = 8.;
+const BAR_BOTTOM: f64 = 103.;
+const TOP: f64 = BAR_BOTTOM + 6.;
+const BOTTOM: f64 = 51.;
+pub(super) const ROW: f64 = 60.;
+const SECTION: f64 = 32.;
+const GROUP_GAP: f64 = 4.;
 const PAD: f64 = 4.;
-const EMPTY: f64 = SECTION + 2. * PAD + ROW;
+const EMPTY: f64 = 154.;
+
+fn search_bar(w: f64, h: f64) -> Rect {
+    rect(EDGE, h - BAR_BOTTOM, w - 2. * EDGE, 40.)
+}
+fn search_frame(w: f64, h: f64) -> Rect {
+    let bar = search_bar(w, h);
+    rect(bar.x + 37., bar.y + 8., bar.w - 76., 23.)
+}
 
 /// A cumulative bottom offset supports binary search while keeping the
 /// summaries in the original snapshot. There is no view per history item.
 struct Record {
     index: usize,
+    matched_file: Option<usize>,
     end: f64,
 }
 fn preview_lines(text: &str) -> impl Iterator<Item = &str> {
@@ -142,7 +177,7 @@ fn preview_lines(text: &str) -> impl Iterator<Item = &str> {
         .take(2)
 }
 fn record_height(item: &pastes::history::Summary) -> f64 {
-    if !item.image && preview_lines(&item.content).nth(1).is_some() {
+    if !item.image && item.files.is_none() && preview_lines(&item.content).nth(1).is_some() {
         ROW + 19.
     } else {
         ROW
@@ -182,7 +217,7 @@ impl HistoryPanel {
         let win = Window::new(Id::History, rect(0., 0., HISTORY_WIDTH, h));
         let search = NSTextField::initWithFrame(
             NSTextField::alloc(mt()),
-            nr(rect(56., h - 49., HISTORY_WIDTH - 214., 23.)),
+            nr(search_frame(HISTORY_WIDTH, h)),
         );
         search.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewMinYMargin | NSAutoresizingMaskOptions::ViewWidthSizable,
@@ -312,15 +347,9 @@ impl HistoryPanel {
                 (p.l("最近复制", "Recent"), "clock")
             };
             y -= SECTION;
-            let header = rect(EDGE + 8., y + 2., w - 2. * (EDGE + 8.), SECTION);
+            let header = rect(EDGE + 6., y + 1., w - 2. * (EDGE + 8.), SECTION);
             if header.clip(list).h > 0. {
-                section(
-                    &mut s,
-                    palette,
-                    header,
-                    &format!("{title}  ·  {}", group.len()),
-                    icon,
-                );
+                section(&mut s, palette, header, title, icon, group.len());
             }
             let height = 2. * PAD + rows_height(group);
             let top = y;
@@ -336,7 +365,16 @@ impl HistoryPanel {
                 w - 2. * EDGE,
                 top.min(list.top() + 28.) - bottom,
             );
-            palette.surface(&mut s, card, 19.);
+            palette.surface(&mut s, card, 17.);
+            if pinned {
+                s.tile(
+                    card.inset(0.5),
+                    16.5,
+                    palette.pinned,
+                    duck::AMBER.a(0.48),
+                    1.,
+                );
+            }
             let skip = group.partition_point(|record| top - PAD - record.end >= list.top());
             for (i, record) in group.iter().enumerate().skip(skip) {
                 let start = if i == 0 { 0. } else { group[i - 1].end };
@@ -349,7 +387,13 @@ impl HistoryPanel {
                     w - 2. * (EDGE + PAD),
                     record.end - start,
                 );
-                rows.draw(&mut s, row, i, &snap.history[record.index]);
+                rows.draw(
+                    &mut s,
+                    row,
+                    i,
+                    &snap.history[record.index],
+                    record.matched_file,
+                );
             }
         }
         if full == 0. {
@@ -375,7 +419,13 @@ impl HistoryPanel {
         }
         s.pop();
         scrollbar(&mut s, list, self.maximum, self.scroll, t);
-        self.footer(&mut s, p, notice, palette, w);
+        let first_is_file = self
+            .rows
+            .iter()
+            .flatten()
+            .next()
+            .is_some_and(|r| snap.history[r.index].files.is_some());
+        self.footer(&mut s, p, notice, palette, w, first_is_file);
         self.win.set_panel(s, palette.theme.solid);
     }
     fn filter(&mut self, p: &Prefs, snap: &Snapshot) {
@@ -383,18 +433,26 @@ impl HistoryPanel {
         if self.hide_images != Some(hide_images) {
             self.rows.iter_mut().for_each(Vec::clear);
             let q = ns(&self.query);
+            let lower = self.query.to_ascii_lowercase();
             for (index, i) in snap.history.iter().enumerate() {
                 if hide_images && i.image {
                     continue;
                 }
-                if !self.query.is_empty()
-                    && !ns(&i.content).localizedCaseInsensitiveContainsString(&q)
-                {
-                    continue;
+                let mut matched_file = None;
+                if !self.query.is_empty() {
+                    if let Some(files) = &i.files {
+                        matched_file = matching_file(files, &q, &lower);
+                        if matched_file.is_none() {
+                            continue;
+                        }
+                    } else if !ns(&i.content).localizedCaseInsensitiveContainsString(&q) {
+                        continue;
+                    }
                 }
                 let group = &mut self.rows[(!i.pinned) as usize];
                 group.push(Record {
                     index,
+                    matched_file,
                     end: rows_height(group) + record_height(i),
                 });
             }
@@ -423,14 +481,39 @@ impl HistoryPanel {
     }
     fn header(&mut self, s: &mut Scene, p: &Prefs, palette: Palette, bounds: Rect) {
         let (w, h) = (bounds.w, bounds.h);
-        let bar = rect(EDGE, h - BAR_BOTTOM, w - 132., 44.);
-        palette.surface(s, bar, 22.);
-        s.icon(
-            rect(bar.x + 15., bar.y + 13., 18., 18.),
-            "magnifyingglass",
-            palette.secondary,
+        palette.masthead(s, bounds, "Pastes");
+        let shot_label = p.l("截图", "Capture");
+        let shot_width = draw::text_width(shot_label, 13., 0.34) + 47.;
+        let shot = rect(w - EDGE - 88. - shot_width, h - 50., shot_width, 36.);
+        s.sunny(shot, 14., hovered(&self.win, shot));
+        s.icon(rect(shot.x + 13., shot.y + 9., 18., 18.), "camera", NAVY);
+        s.text(
+            rect(shot.x + 36., shot.y, shot.w - 43., 36.),
+            shot_label,
+            13.,
+            0.34,
+            NAVY,
         );
-        let search_label = p.l("搜索剪贴板", "Search clipboard");
+        s.hit(
+            shot,
+            Cmd::Shot,
+            format!(
+                "{} · {}",
+                p.l("框选截图", "Take a screenshot"),
+                p.bindings[2].label()
+            ),
+        );
+        let bar = search_bar(w, h);
+        palette.surface(s, bar, 14.);
+        if !self.query.is_empty() || self.win.panel.isKeyWindow() {
+            s.border(bar.inset(0.65), 13.35, palette.accent.a(0.72), 1.3);
+        }
+        s.icon(
+            rect(bar.x + 13., bar.y + 11.5, 17., 17.),
+            "magnifyingglass",
+            palette.accent,
+        );
+        let search_label = p.l("搜索文字、文件名或类型", "Search text, filenames or types");
         let style = (p.en, palette.theme.contrast, palette.theme.dark);
         if self.search_style != Some(style) {
             search_appearance(&self.search, search_label, palette);
@@ -438,14 +521,14 @@ impl HistoryPanel {
         }
         s.hit(bar, Cmd::FocusSearch, search_label);
         if !self.query.is_empty() {
-            let clear = rect(bar.right() - 35., bar.y + 8., 28., 28.);
+            let clear = rect(bar.right() - 35., bar.y + 6., 28., 28.);
             s.oval(clear.inset(5.), palette.secondary.a(0.15), 0.);
             s.icon(clear.inset(9.), "xmark", palette.secondary);
             s.hit(clear, Cmd::ClearSearch, p.l("清除搜索", "Clear search"));
         }
         for (offset, icon, active, cmd, title) in [
             (
-                110.,
+                94.,
                 if self.pinned { "pin.fill" } else { "pin" },
                 self.pinned,
                 Cmd::KeepPanel,
@@ -456,42 +539,44 @@ impl HistoryPanel {
                 },
             ),
             (
-                58.,
-                "slider.horizontal.3",
+                50.,
+                "gearshape",
                 false,
                 Cmd::Settings,
                 p.l("设置", "Settings"),
             ),
         ] {
-            let r = rect(w - offset, bar.y, 44., 44.);
+            let r = rect(w - offset, shot.y, 36., 36.);
             if active {
-                s.oval(r, BLUE, 0.);
+                s.sunny(r, 14., hovered(&self.win, r));
             } else {
                 palette.button(s, r, hovered(&self.win, r));
             }
-            s.icon(
-                r.inset(12.5),
-                icon,
-                if active { WHITE } else { palette.ink },
-            );
+            s.icon(r.inset(9.), icon, if active { NAVY } else { palette.ink });
             s.hit(r, cmd, title);
         }
     }
     fn empty(&self, s: &mut Scene, p: &Prefs, palette: Palette, w: f64, list: Rect) {
         let blank = self.query.is_empty();
         let c = list.center();
-        palette.symbol(
-            s,
-            rect(0., 0., 35., 35.).at(pt(c.x, c.y + 29.)),
-            if blank {
-                "doc.on.clipboard"
-            } else {
-                "magnifyingglass"
-            },
-            BLUE,
+        let picture = rect(0., 0., 80., 80.).at(pt(c.x, c.y + 28.));
+        s.oval(
+            rect(c.x - 36., picture.y - 3., 72., 9.),
+            palette.accent.a(0.09),
+            0.,
         );
+        s.duck(picture, if blank { Duck::Wave } else { Duck::Look });
+        if blank {
+            s.icon(
+                rect(c.x + 36., c.y + 42., 20., 20.),
+                "sparkles",
+                duck::AMBER,
+            );
+        } else {
+            s.medallion(rect(c.x + 22., c.y - 9., 29., 29.), "magnifyingglass");
+        }
         s.center(
-            rect(22., c.y - 18., w - 44., 24.),
+            rect(22., c.y - 42., w - 44., 25.),
             if blank {
                 p.l("暂无剪贴板历史", "No clipboard history")
             } else {
@@ -502,11 +587,11 @@ impl HistoryPanel {
             palette.ink,
         );
         s.center(
-            rect(22., c.y - 43., w - 44., 22.),
+            rect(22., c.y - 66., w - 44., 22.),
             if blank {
                 p.l(
-                    "复制文字或图片后，记录就会出现在这里",
-                    "Copy some text or an image to get started",
+                    "复制文字、图片或访达中的文件和文件夹",
+                    "Copy text, images, files or folders to get started",
                 )
             } else {
                 p.l("试试其他关键词", "Try a different keyword")
@@ -516,8 +601,16 @@ impl HistoryPanel {
             palette.secondary,
         );
     }
-    fn footer(&self, s: &mut Scene, p: &Prefs, notice: &str, palette: Palette, w: f64) {
-        let clear = rect(EDGE, 11., 34., 34.);
+    fn footer(
+        &self,
+        s: &mut Scene,
+        p: &Prefs,
+        notice: &str,
+        palette: Palette,
+        w: f64,
+        first_is_file: bool,
+    ) {
+        let clear = rect(EDGE, 8., 34., 34.);
         let hot = hovered(&self.win, clear);
         if hot {
             s.oval(clear, palette.danger.a(0.12), 0.);
@@ -538,17 +631,9 @@ impl HistoryPanel {
         );
         let left = clear.right() + 8.;
         if self.needs_paste_access {
-            let button = rect(w - EDGE - 148., 11., 148., 34.);
+            let button = rect(w - EDGE - 148., 8., 148., 34.);
             let title = p.l("启用自动粘贴", "Enable auto-paste");
-            s.fill(
-                button,
-                17.,
-                if hovered(&self.win, button) {
-                    Color(0x004da8, 1.)
-                } else {
-                    Color(0x0064d5, 1.)
-                },
-            );
+            s.primary_button(button, hovered(&self.win, button));
             s.center(button, title, 13., 0.30, WHITE);
             s.hit(button, Cmd::AutoPaste, title);
             let help = if notice.is_empty() {
@@ -557,7 +642,7 @@ impl HistoryPanel {
                 notice
             };
             s.text(
-                rect(left, 11., button.x - left - 10., 34.),
+                rect(left, 8., button.x - left - 10., 34.),
                 help,
                 12.5,
                 0.17,
@@ -565,20 +650,28 @@ impl HistoryPanel {
             );
         } else if notice.is_empty() {
             let key = p.bindings[0].label();
-            let width = (draw::text_width(&key, 13., 0.25) + 22.).clamp(62., 116.);
-            let chip = rect(w - EDGE - width, 15., width, 26.);
-            s.fill(chip, 9., palette.card);
-            s.center(chip, key, 13., 0.25, palette.secondary);
+            let width = (draw::text_width(&key, 12.5, 0.28) + 22.).clamp(62., 176.);
+            let chip = rect(w - EDGE - width, 13., width, 25.);
+            palette.keycap(s, chip, &key);
             s.text(
-                rect(left, 11., chip.x - left - 10., 34.),
-                p.l("单击粘贴到光标处", "Click to paste at cursor"),
+                rect(left, 8., chip.x - left - 10., 34.),
+                if self.first.is_none() {
+                    p.l("剪贴板快捷键", "Clipboard shortcut")
+                } else if first_is_file {
+                    p.l(
+                        "单击粘贴 · 右键可复制路径",
+                        "Click to paste · Right-click for paths",
+                    )
+                } else {
+                    p.l("单击粘贴到光标处", "Click to paste at cursor")
+                },
                 12.5,
                 0.16,
                 palette.secondary,
             );
         } else {
             s.text(
-                rect(left, 11., w - left - EDGE, 34.),
+                rect(left, 8., w - left - EDGE, 34.),
                 notice,
                 12.5,
                 0.20,
@@ -588,6 +681,130 @@ impl HistoryPanel {
     }
 }
 
+fn file_labels(kind: FileKind) -> (&'static str, &'static str) {
+    match kind {
+        FileKind::Folder => ("文件夹", "Folder"),
+        FileKind::Video => ("视频", "Video"),
+        FileKind::Audio => ("音频", "Audio"),
+        FileKind::Pdf => ("PDF", "PDF"),
+        FileKind::Archive => ("压缩包", "Archive"),
+        FileKind::Image => ("图片", "Image"),
+        FileKind::Symlink => ("符号链接", "Symlink"),
+        FileKind::File => ("文件", "File"),
+    }
+}
+// Cache the matching index during filtering, so even a match deep in a
+// selection is visible without reordering the files or rescanning on hover.
+fn matching_file(files: &FileSelection, query: &NSString, lower: &str) -> Option<usize> {
+    let items = files.items();
+    items
+        .iter()
+        .position(|f| ns(f.name()).localizedCaseInsensitiveContainsString(query))
+        .or_else(|| {
+            items.iter().position(|f| {
+                let (zh, en) = file_labels(f.kind);
+                zh.contains(lower)
+                    || en.eq_ignore_ascii_case(lower)
+                    || (f.kind != FileKind::Folder && matches!(lower, "文件" | "file" | "files"))
+            })
+        })
+        .or_else(|| {
+            items.iter().position(|f| {
+                ns(&f.path.to_string_lossy()).localizedCaseInsensitiveContainsString(query)
+            })
+        })
+}
+fn file_size(bytes: u64) -> String {
+    let mut size = bytes as f64;
+    for unit in ["B", "KB", "MB", "GB", "TB", "PB"] {
+        if size < 1000. || unit == "PB" {
+            return if unit == "B" || size >= 100. {
+                format!("{size:.0} {unit}")
+            } else {
+                format!("{size:.1} {unit}")
+            };
+        }
+        size /= 1000.;
+    }
+    unreachable!()
+}
+struct FileRow {
+    title: String,
+    detail: String,
+    symbol: &'static str,
+    color: Color,
+}
+impl FileRow {
+    fn new(
+        files: &FileSelection,
+        matched_file: Option<usize>,
+        p: &Prefs,
+        palette: Palette,
+    ) -> Self {
+        let items = files.items();
+        let clean = |text: &str| {
+            text.chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect::<String>()
+        };
+        if let [file] = items {
+            let (zh, en) = file_labels(file.kind);
+            let kind = p.l(zh, en);
+            let (symbol, color) = match file.kind {
+                FileKind::Folder => ("folder.fill", BLUE),
+                FileKind::Video => ("film", draw::INDIGO),
+                FileKind::Audio => ("waveform", draw::TEAL),
+                FileKind::Pdf => ("doc.richtext", palette.danger),
+                FileKind::Archive => ("archivebox", palette.gold),
+                FileKind::Image => ("photo", draw::TEAL),
+                FileKind::Symlink => ("link", draw::TEAL),
+                FileKind::File => ("doc", BLUE),
+            };
+            Self {
+                title: clean(file.name()),
+                detail: file.bytes.map_or_else(
+                    || kind.to_owned(),
+                    |n| format!("{kind}  ·  {}", file_size(n)),
+                ),
+                symbol,
+                color,
+            }
+        } else {
+            let n = items.len();
+            if let Some(index) = matched_file {
+                return Self {
+                    title: clean(items[index].name()),
+                    detail: if p.en {
+                        format!("Paste all {n} items")
+                    } else {
+                        format!("整组粘贴 {n} 项")
+                    },
+                    symbol: "doc.on.doc",
+                    color: BLUE,
+                };
+            }
+            let mut title = items
+                .iter()
+                .take(2)
+                .map(|f| clean(f.name()))
+                .collect::<Vec<_>>()
+                .join(p.l("、", ", "));
+            if n > 2 {
+                title.push('…');
+            }
+            Self {
+                title,
+                detail: if p.en {
+                    format!("{n} items")
+                } else {
+                    format!("共 {n} 项")
+                },
+                symbol: "doc.on.doc",
+                color: BLUE,
+            }
+        }
+    }
+}
 struct RecordRows<'a> {
     palette: Palette,
     viewport: Rect,
@@ -597,7 +814,14 @@ struct RecordRows<'a> {
     missing: &'a mut Vec<String>,
 }
 impl RecordRows<'_> {
-    fn draw(&mut self, s: &mut Scene, row: Rect, i: usize, entry: &pastes::history::Summary) {
+    fn draw(
+        &mut self,
+        s: &mut Scene,
+        row: Rect,
+        i: usize,
+        entry: &pastes::history::Summary,
+        matched_file: Option<usize>,
+    ) {
         let list = self.viewport;
         let palette = self.palette;
         let p = self.p;
@@ -623,38 +847,58 @@ impl RecordRows<'_> {
                 palette.hover,
             );
         }
+        let file = entry
+            .files
+            .as_ref()
+            .map(|files| FileRow::new(files, matched_file, p, palette));
         let link = !entry.image
+            && file.is_none()
             && (entry.content.starts_with("https://") || entry.content.starts_with("http://"));
-        let (kind, glyph, tint) = if entry.image {
+        let (kind, glyph, tint) = if let Some(ref f) = file {
+            (f.detail.as_str(), f.symbol, f.color)
+        } else if entry.image {
             (p.l("图片", "Image"), "photo", draw::TEAL)
         } else if link {
-            (p.l("链接", "Link"), "link", BLUE)
+            (p.l("链接", "Link"), "link", draw::TEAL)
         } else if entry.rich {
             (p.l("富文本", "Rich text"), "textformat", draw::INDIGO)
         } else {
             (p.l("文本", "Text"), "doc.text", BLUE)
         };
         let mut lines = preview_lines(&entry.content);
-        let title = if entry.image {
+        let title = if let Some(ref f) = file {
+            f.title.as_str()
+        } else if entry.image {
             kind
         } else {
             lines.next().unwrap_or(kind)
         };
-        let detail = if entry.image { None } else { lines.next() };
-        let preview = title.chars().take(340).collect::<String>();
-        let tip = if !entry.image {
-            entry.content.chars().take(100).collect::<String>()
+        let detail = if entry.image || file.is_some() {
+            None
         } else {
-            kind.to_owned()
+            lines.next()
         };
+        let preview = title.chars().take(340).collect::<String>();
         if actionable {
-            s.hit(
-                hit,
-                Cmd::Paste(entry.id.clone()),
-                format!("{} · {}", p.l("粘贴到原输入框", "Paste at cursor"), tip),
-            );
+            let tip = if let Some(files) = &entry.files {
+                let paths = entry.content.chars().take(620).collect::<String>();
+                let action = if files.items().len() > 1 {
+                    p.l("粘贴全部项目", "Paste all items")
+                } else {
+                    p.l("粘贴项目", "Paste item")
+                };
+                format!("{action} · {kind}\n{paths}")
+            } else {
+                let tip = if entry.image {
+                    kind.to_owned()
+                } else {
+                    entry.content.chars().take(100).collect::<String>()
+                };
+                format!("{} · {tip}", p.l("粘贴到原输入框", "Paste at cursor"))
+            };
+            s.hit(hit, Cmd::Paste(entry.id.clone()), tip);
         }
-        let badge = rect(row.x + 10., row.center().y - 19., 38., 38.);
+        let badge = rect(row.x + 9., row.center().y - 19., 38., 38.);
         if entry.image
             && let Some(im) = self.thumbs.get(&entry.id)
         {
@@ -669,7 +913,7 @@ impl RecordRows<'_> {
             if entry.image {
                 self.missing.push(entry.id.clone());
             }
-            palette.symbol(s, badge, glyph, tint);
+            palette.symbol(s, badge, glyph, if pinned { palette.gold } else { tint });
         }
         let x = row.x + 60.;
         let width = row.w - 136.;
@@ -683,16 +927,25 @@ impl RecordRows<'_> {
         } else {
             format!("{kind}  ·  {time}")
         };
-        s.text(
-            rect(x, row.top() - 32., width, 22.),
+        let filename = entry
+            .files
+            .as_ref()
+            .is_some_and(|files| files.items().len() == 1 || matched_file.is_some());
+        s.label(
+            rect(x, row.top() - 30., width, 22.),
             preview,
-            15.,
+            if link { 14. } else { 15. },
             0.26,
             palette.ink,
+            if filename {
+                draw::Align::Filename
+            } else {
+                draw::Align::Left
+            },
         );
         if let Some(text) = detail {
             s.text(
-                rect(x, row.y + 30., width, 20.),
+                rect(x, row.y + 28., width, 20.),
                 text.chars().take(340).collect::<String>(),
                 13.5,
                 0.08,
@@ -700,7 +953,7 @@ impl RecordRows<'_> {
             );
         }
         s.text(
-            rect(x, row.y + 10., width, 20.),
+            rect(x, row.y + 8., width, 20.),
             meta,
             12.5,
             0.12,
@@ -721,7 +974,7 @@ impl RecordRows<'_> {
                 37.,
                 "xmark",
                 Cmd::DeleteHistory(entry.id.clone()),
-                p.l("删除", "Delete"),
+                p.l("删除记录", "Delete record"),
             ),
         ] {
             let r = rect(row.right() - offset, row.center().y - 15., 30., 30.);
@@ -734,12 +987,16 @@ impl RecordRows<'_> {
             let selected = !delete && pinned;
             let color = if hot && delete {
                 palette.danger
-            } else if hot || selected {
+            } else if selected {
+                palette.gold
+            } else if hot {
                 palette.accent
             } else {
                 palette.action
             };
-            if hot {
+            if selected {
+                s.oval(r.inset(2.), SUN.a(if hot { 0.55 } else { 0.26 }), 0.);
+            } else if hot {
                 s.oval(r, color.a(0.14), 0.);
             }
             s.icon(r.inset(if delete { 9. } else { 7. }), name, color);
@@ -748,7 +1005,7 @@ impl RecordRows<'_> {
     }
 }
 mod settings;
-pub use settings::Settings;
+pub use settings::{Page, Settings};
 
 #[cfg(test)]
 mod tests {
@@ -760,11 +1017,12 @@ mod tests {
         let rows: Vec<_> = (0..4)
             .map(|i| Record {
                 index: i,
+                matched_file: None,
                 end: (i + 1) as f64 * ROW,
             })
             .collect();
         let short = fitted_frame(old, available, content_height(&[vec![], rows]));
-        assert_eq!(short.h, 417.);
+        assert_eq!(short.h, 440.);
         assert_eq!(short.top(), old.top());
         assert_eq!(short.x, old.x);
         let empty = fitted_frame(short, available, 0.);
@@ -799,15 +1057,21 @@ mod tests {
         );
         let mut groups: [Vec<Record>; 2] = Default::default();
         assert_eq!(content_height(&groups), 0.);
-        groups[0].push(Record { index: 3, end: ROW });
+        groups[0].push(Record {
+            index: 3,
+            end: ROW,
+            matched_file: None,
+        });
         let first = content_height(&groups);
         assert_eq!(first, SECTION + 2. * PAD + ROW);
         groups[1].push(Record {
             index: 0,
+            matched_file: None,
             end: ROW + 19.,
         });
         groups[1].push(Record {
             index: 2,
+            matched_file: None,
             end: ROW * 2. + 19.,
         });
         assert_eq!(content_height(&groups), first * 2. + ROW + 19. + GROUP_GAP);

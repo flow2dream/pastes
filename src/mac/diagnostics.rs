@@ -90,6 +90,7 @@ fn check_short_history(dir: &Path, p: &Prefs) -> Result<()> {
         snap.history.push(Summary {
             id: format!("short-{i}"),
             content: (*content).to_owned(),
+            files: None,
             image: false,
             pinned: false,
             rich: false,
@@ -106,8 +107,8 @@ fn check_short_history(dir: &Path, p: &Prefs) -> Result<()> {
     h.render(p, &snap, &thumbs, "");
     let initial = h.win.frame();
     let anchor = rr(h.search.frame()).center() + h.win.frame().origin();
-    if f.h >= 436. {
-        assert_eq!(initial.h, 436.);
+    if f.h >= 459. {
+        assert_eq!(initial.h, 459.);
         assert_eq!(h.maximum, 0.);
         let mut last = None;
         for item in &snap.history {
@@ -175,6 +176,79 @@ fn check_short_history(dir: &Path, p: &Prefs) -> Result<()> {
     );
     Ok(())
 }
+/// Stable sample names and sizes. No directory scan or real user history.
+pub(super) fn file_samples() -> Result<Snapshot> {
+    let root = Temp(std::env::temp_dir().join(format!("Pastes-files-{}", pastes::id())));
+    std::fs::create_dir(&root.0)?;
+    let mut snap = Snapshot::default();
+    let mut add = |names: &[(&str, u64)]| -> Result<()> {
+        let mut paths = vec![];
+        for &(name, size) in names {
+            let file = root.0.join(name);
+            if size == 0 {
+                std::fs::create_dir(&file)?;
+            } else {
+                std::fs::File::create(&file)?.set_len(size)?;
+            }
+            paths.push(file);
+        }
+        let files = FileSelection::capture(paths)?;
+        let i = snap.history.len();
+        snap.history.push(Summary {
+            id: format!("finder-{i}"),
+            content: files.path_text(),
+            files: Some(files),
+            image: false,
+            rich: false,
+            pinned: i == 0,
+            timestamp: 1725345180. - i as f64 * 405.,
+        });
+        Ok(())
+    };
+    add(&[("海边拍摄素材", 0)])?;
+    add(&[("日落延时.mov", 186_000_000)])?;
+    add(&[("拍摄计划.pdf", 2_420_000)])?;
+    add(&[
+        ("封面.png", 240_000),
+        ("字幕.srt", 9000),
+        ("花絮.mp4", 5_500_000),
+    ])?;
+    add(&[("海浪声.m4a", 4_760_000)])?;
+    add(&[("交付素材.zip", 35_450_000)])?;
+    Ok(snap)
+}
+fn check_file_history(dir: &Path) -> Result<()> {
+    let snap = file_samples()?;
+    let mut p = Prefs::load(true);
+    p.enabled = true;
+    p.hide = true;
+    let mut h = panels::HistoryPanel::new();
+    let thumbs = panels::Thumbs::default();
+    h.render(&p, &snap, &thumbs, "");
+    h.win.snapshot(&dir.join("history-files.png"))?;
+    assert!(h.missing.is_empty());
+    for (query, index) in [
+        ("文件夹", 0),
+        ("mov", 1),
+        (".PdF", 2),
+        ("花絮", 3),
+        ("字幕", 3),
+        ("Audio", 4),
+        ("压缩包", 5),
+        ("视频", 1),
+    ] {
+        h.search.setStringValue(&ns(query));
+        assert!(h.check_query());
+        h.render_with_theme(&p, &snap, &thumbs, "", Theme::new(true, false, false));
+        let key = &snap.history[index].id;
+        assert_eq!(h.first.as_ref(), Some(key));
+        check_action(&h.win, &Cmd::Paste(key.clone()));
+    }
+    check_action(&h.win, &Cmd::Paste("finder-3".into()));
+    h.win.snapshot(&dir.join("history-files-search.png"))?;
+    println!("Finder history: filename, secondary selection, extension and type search passed");
+    Ok(())
+}
 fn check_controls(dir: &Path) -> Result<()> {
     for cmd in [
         Cmd::History,
@@ -184,6 +258,8 @@ fn check_controls(dir: &Path) -> Result<()> {
         Cmd::Settings,
         Cmd::Quit,
         Cmd::LogShow,
+        Cmd::CopyPaths(String::new()),
+        Cmd::RevealFiles(String::new()),
         Cmd::CopyFloat,
         Cmd::MediaPin(String::new()),
         Cmd::Destroy,
@@ -215,7 +291,13 @@ fn check_controls(dir: &Path) -> Result<()> {
     h.check_query();
     h.pinned = true;
     h.render(&p, &empty, &thumbs, "");
-    for cmd in [Cmd::ClearSearch, Cmd::Settings, Cmd::KeepPanel, Cmd::Clear] {
+    for cmd in [
+        Cmd::ClearSearch,
+        Cmd::Settings,
+        Cmd::KeepPanel,
+        Cmd::Clear,
+        Cmd::Shot,
+    ] {
         check_action(&h.win, &cmd);
     }
     let field = rr(h.search.frame());
@@ -302,26 +384,35 @@ fn check_controls(dir: &Path) -> Result<()> {
             ]
             .map(Cmd::Toggle),
         );
-        settings.recording = Some(1);
-        settings.scroll = -100.;
-        settings.render(&p, None, "");
-        assert_eq!(settings.scroll, 0.);
-        let end = settings.maximum;
-        for i in 0..=(end / 48.).ceil() as usize {
-            settings.scroll = i as f64 * 48.;
+        for page in panels::Page::ALL {
+            settings.select(page);
+            settings.recording = (page == panels::Page::Shortcuts).then_some(1);
+            settings.scroll = -100.;
             settings.render(&p, None, "");
-            check_action(&settings.win, &Cmd::Close);
-            assert!(settings.win.view.rect(&Cmd::AutoUpdate).is_none());
-            missing.retain(|cmd| {
-                if settings.win.view.rect(cmd).is_none_or(|r| r.h < 28.) {
-                    return true;
+            assert_eq!(settings.scroll, 0.);
+            let end = settings.maximum;
+            for i in 0..=(end / 36.).ceil() as usize {
+                settings.scroll = i as f64 * 36.;
+                settings.render(&p, None, "");
+                check_action(&settings.win, &Cmd::Close);
+                for other in panels::Page::ALL {
+                    let nav = Cmd::SettingsPage(other);
+                    check_action(&settings.win, &nav);
+                    let label = settings.win.view.label_for(&nav).unwrap();
+                    assert_eq!(label.contains(p.l("已选择", "Selected")), other == page);
                 }
-                let hit = check_action(&settings.win, cmd);
-                assert!(hit.y >= 16. && hit.top() <= settings.win.bounds().h - 73.);
-                false
-            });
+                assert!(settings.win.view.rect(&Cmd::AutoUpdate).is_none());
+                missing.retain(|cmd| {
+                    if settings.win.view.rect(cmd).is_none_or(|r| r.h < 28.) {
+                        return true;
+                    }
+                    let hit = check_action(&settings.win, cmd);
+                    assert!(hit.y >= 16. && hit.top() <= settings.win.bounds().h - 116.);
+                    false
+                });
+            }
+            assert_eq!(settings.scroll, end);
         }
-        assert_eq!(settings.scroll, end);
         assert!(missing.is_empty(), "Unreachable settings {missing:?}");
         settings.render(&p, None, p.l("快捷键已保存", "Shortcut saved"));
         assert!(settings.win.view.hit(pt(200., 36.)).is_none());
@@ -342,16 +433,21 @@ pub fn panels(dir: &Path) -> Result<()> {
     let mut p = Prefs::load(true);
     trace::check(&p, dir)?;
     check_controls(dir)?;
+    // Render the shipped shortcuts and app name using only synthetic records.
+    p.dev = false;
+    p.debug = false;
+    p.bindings = Binding::defaults(false);
     check_short_history(dir, &p)?;
+    check_file_history(dir)?;
     let mut h = panels::HistoryPanel::new();
     let mut settings = panels::Settings::new();
     let mut snap = Snapshot::default();
     for (i, message) in [
-        "把常用文字留在这里",
-        "Project notes\nAnnotate, copy and keep references close.",
+        "收到，我会在下班前发给你。",
+        "Project Notes · 春日摄影企划",
         "https://github.com/flow2dream/pastes",
-        "设计稿核对\n确认截图尺寸与导出的像素一致。",
-        "Rust · AppKit",
+        "拍摄清单\n相机、备用电池、三脚架和反光板",
+        "周六早上九点，湖边栈道见。",
     ]
     .iter()
     .enumerate()
@@ -359,10 +455,11 @@ pub fn panels(dir: &Path) -> Result<()> {
         snap.history.push(Summary {
             id: pastes::id(),
             content: message.to_string(),
+            files: None,
             image: false,
             rich: i == 3,
             pinned: i == 0,
-            timestamp: 1725315180.,
+            timestamp: 1725345180. - i as f64 * 405.,
         })
     }
     h.render(&p, &snap, &Default::default(), "");
@@ -421,6 +518,26 @@ pub fn panels(dir: &Path) -> Result<()> {
     }
     settings.scroll = 0.;
     println!("Independent screen and paste permission states and Finder action layout passed");
+    for (tab, file) in [
+        (panels::Page::Shelf, "settings-shelf"),
+        (panels::Page::Shortcuts, "settings-keys"),
+        (panels::Page::About, "settings-about"),
+    ] {
+        settings.select(tab);
+        settings.render(&p, None, "");
+        if settings.win.bounds().h >= 556. {
+            assert_eq!(settings.maximum, 0., "{tab:?} should fit");
+        }
+        if tab == panels::Page::About {
+            settings.scroll = settings.maximum;
+            settings.render(&p, None, "");
+            for cmd in [Cmd::Project, Cmd::AutoUpdate, Cmd::Update] {
+                check_action(&settings.win, &cmd);
+            }
+        }
+        settings.win.snapshot(&dir.join(format!("{file}.png")))?;
+    }
+    settings.select(panels::Page::General);
     app.setAppearance(dark.as_deref());
     assert!(Theme::current().dark);
     h.render(&p, &snap, &Default::default(), "");
@@ -433,9 +550,16 @@ pub fn panels(dir: &Path) -> Result<()> {
     h.render(&p, &snap, &Default::default(), "");
     assert_eq!(h.first, snap.history.get(1).map(|x| x.id.clone()));
     h.win.snapshot(&dir.join("search.png"))?;
-    settings.scroll = 1200.;
+    settings.select(panels::Page::Shortcuts);
     settings.render(&p, None, "");
     settings.win.snapshot(&dir.join("shortcuts.png"))?;
+    settings.recording = Some(2);
+    settings.render(&p, None, "");
+    settings.win.snapshot(&dir.join("settings-recording.png"))?;
+    settings.recording = None;
+    settings.select(panels::Page::About);
+    settings.render(&p, None, "");
+    settings.win.snapshot(&dir.join("about-en.png"))?;
     app.setAppearance(saved.as_deref());
     h.search.setStringValue(&ns(""));
     h.check_query();
@@ -443,10 +567,11 @@ pub fn panels(dir: &Path) -> Result<()> {
         .map(|i| Summary {
             id: format!("Row-{i}"),
             content: format!("历史 {i}"),
+            files: None,
             image: true,
             rich: false,
             pinned: i < 40,
-            timestamp: 1725315180.,
+            timestamp: 1725345180. - i as f64 * 405.,
         })
         .collect();
     h.invalidate();
@@ -563,6 +688,23 @@ pub fn app(dir: &Path) -> Result<()> {
         a.command(Id::Settings, cmd)?;
         assert_eq!(a.settings.access, access::Status::default());
     }
+    for (i, page) in panels::Page::ALL.into_iter().enumerate() {
+        a.event(Event::Key(
+            Id::Settings,
+            Binding {
+                code: 18 + i as u32,
+                mods: CMD,
+            },
+        ))?;
+        assert_eq!(a.settings.page, page);
+    }
+    a.command(Id::Settings, Cmd::SettingsPage(panels::Page::Shortcuts))?;
+    a.command(Id::Settings, Cmd::Record(1))?;
+    assert_eq!(a.settings.recording, Some(1));
+    a.settings.scroll = 120.;
+    a.command(Id::Settings, Cmd::SettingsPage(panels::Page::General))?;
+    assert!(a.settings.recording.is_none());
+    assert_eq!(a.settings.scroll, 0.);
     let pb = &a.board.raw;
     pb.clearContents();
     pb.setString_forType(&ns("第一条记录"), &ns("public.utf8-plain-text"));
@@ -891,6 +1033,18 @@ pub fn app(dir: &Path) -> Result<()> {
     drain(&mut a)?;
     a.render_shelf();
     a.shelf.win.snapshot(&dir.join("shelf-mixed.png"))?;
+    let media = a
+        .snap
+        .shelf
+        .iter()
+        .find(|m| m.kind == pastes::library::Kind::Movie)
+        .unwrap();
+    let file = a.media_path(media);
+    a.shelf_command(Cmd::MediaCopy(media.id.clone()))?;
+    drain(&mut a)?;
+    assert_eq!(board::files(&a.board.raw), [file]);
+    assert!(a.board.poll().is_none());
+    assert_eq!(a.snap.history.len(), count);
     a.open_movie(&original, false)?;
     a.open_movie(&original, true)?;
     assert_eq!(a.movies.len(), 2);
@@ -902,8 +1056,86 @@ pub fn app(dir: &Path) -> Result<()> {
     std::fs::write(&invalid, b"Not a movie")?;
     assert!(!movie::playable(&invalid));
     println!("AVFoundation thumbnail, duplicate import, one-second trim and AVKit players passed");
+    check_file_click(&mut a, &root.0, &original)
+}
+/// A file-capable receiver in the same process replaces Finder here. It reads
+/// only URLs from the named board. The initial clipboard came from a URL array.
+fn check_file_click(a: &mut App, root: &Path, movie: &Path) -> Result<()> {
+    assert!(a.prefs.isolated);
+    let dir = root.join("样片文件夹");
+    std::fs::create_dir(&dir)?;
+    let doc = root.join("分镜.docx");
+    std::fs::write(&doc, b"Notes")?;
+    let paths = vec![
+        dir.canonicalize()?,
+        doc.canonicalize()?,
+        movie.canonicalize()?,
+    ];
+    let selection = FileSelection::capture(paths.clone())?;
+    let urls = board::urls(&selection);
+    let writers = urls
+        .iter()
+        .map(|u| ProtocolObject::from_ref(&**u))
+        .collect::<Vec<_>>();
+    let shelf = a.snap.shelf.len();
+    a.board.raw.clearContents();
+    assert!(a.board.raw.writeObjects(&NSArray::from_slice(&writers)));
+    std::thread::sleep(Duration::from_millis(485));
+    a.tick();
+    drain(a)?;
+    assert_eq!(a.snap.shelf.len(), shelf);
+    assert_eq!(a.snap.history[0].files.as_ref(), Some(&selection));
+    let key = a.snap.history[0].id.clone();
+    a.command(Id::History, Cmd::CopyPaths(key.clone()))?;
+    assert_eq!(
+        a.board
+            .raw
+            .stringForType(&ns("public.utf8-plain-text"))
+            .unwrap()
+            .to_string(),
+        selection.path_text()
+    );
+    assert!(a.board.poll().is_none());
+    a.history.search.setStringValue(&ns("分镜"));
+    a.history.check_query();
+    a.history.render(&a.prefs, &a.snap, &a.thumbs, "");
+    assert_eq!(a.history.first.as_ref(), Some(&key));
+    let input = NSTextView::initWithFrame(NSTextView::alloc(mt()), nr(rect(0., 0., 360., 80.)));
+    a.test_input = Some(input.clone());
+    let own = std::process::id() as i32;
+    a.focus.observe(own + 1, own);
+    let point = check_action(&a.history.win, &Cmd::Paste(key.clone())).center();
+    for (kind, ty) in [
+        (Mouse::Down, NSEventType::LeftMouseDown),
+        (Mouse::Up, NSEventType::LeftMouseUp),
+    ] {
+        let event = mouse_event(&a.history.win, ty, point);
+        a.event(Event::Mouse(Id::History, kind, point, event))?;
+    }
+    drain(a)?;
+    std::thread::sleep(Duration::from_millis(40));
+    a.tick();
+    assert_eq!(
+        input.string().to_string(),
+        format!("URLs\n{}", selection.path_text())
+    );
+    assert_eq!(board::files(&a.board.raw), paths);
+    assert!(a.board.poll().is_none());
+    std::fs::remove_file(doc)?;
+    let generation = a.board.write(&Payload::Text("Keep".into(), None))?;
+    a.command(Id::History, Cmd::Paste(key.clone()))?;
+    drain(a)?;
+    assert_eq!(a.board.raw.changeCount(), generation);
+    assert!(a.notice.contains(a.prefs.l("不可用", "unavailable")));
+    a.command(Id::History, Cmd::DeleteHistory(key))?;
+    drain(a)?;
+    assert!(dir.is_dir() && movie.is_file());
+    println!(
+        "File history: observed selection, copied paths, single click to local file receiver, missing source and deletion passed"
+    );
     Ok(())
 }
+
 /// Render into a new staging folder. Never change the checked-in artwork.
 pub fn dev_iconset(source: &Path, out: &Path) -> Result<()> {
     std::fs::create_dir(out)?;
@@ -1020,7 +1252,7 @@ fn begin_events(a: &mut App) {
             win.view.mouseUp(&e)
         }
     }
-    a.settings.scroll = 205.;
+    a.settings.scroll = 400.;
     a.settings.render(&a.prefs, None, "");
     assert!(a.settings.win.view.check_accessibility(&Cmd::Language));
     a.context.push((Id::Settings, Cmd::Toggle(system::COPIED)));
@@ -1030,6 +1262,7 @@ fn begin_events(a: &mut App) {
     unsafe {
         let _: () = msg_send![&*a.hub,chosen:&*item];
     }
+    a.settings.select(panels::Page::Shortcuts);
     a.record(Some(1));
     let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
         NSEventType::KeyDown, NSPoint::ZERO, NSEventModifierFlags::empty(), 0., a.settings.win.panel.windowNumber(),
@@ -1067,7 +1300,13 @@ define_class!(
         #[unsafe(method(paste:))]
         fn paste(&self, _item: &NSMenuItem) {
             let target = self.ivars();
-            assert!(target.input.readSelectionFromPasteboard(&target.board));
+            let files = board::files(&target.board);
+            if files.is_empty() {
+                assert!(target.input.readSelectionFromPasteboard(&target.board));
+            } else {
+                let text=files.iter().map(|p|p.to_string_lossy()).collect::<Vec<_>>().join("\n");
+                target.input.setString(&ns(&format!("URLs\n{text}")));
+            }
         }
     }
 );

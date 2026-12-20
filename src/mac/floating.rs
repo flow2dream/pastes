@@ -60,13 +60,14 @@ impl Float {
         let radius = (r.w.min(r.h) * 0.075).min(18.);
         let t = Theme::current();
         let mut picture = Scene::default();
-        picture.shadow(BLACK.a(0.35), 8., -3.);
+        picture.shadow(NAVY.a(0.4), 8., -3.);
         picture.border(r.inset(-1.5), radius + 1.5, WHITE.a(0.82), 2.);
         picture.pop();
         picture.image(r, &self.image, radius);
         self.win.view.set_artwork(picture);
         if self.selected {
-            s.border(r.inset(-2.8), radius + 2.8, BLUE, 2.6);
+            s.border(r.inset(-3.7), radius + 3.7, NAVY.a(0.85), 1.8);
+            s.border(r.inset(-2.7), radius + 2.7, SUN, 2.8);
         }
         s.border(r.inset(-0.65), radius + 0.65, WHITE.a(0.88), 1.25);
         if self.badge.is_some() || self.closing {
@@ -93,26 +94,25 @@ impl Float {
             };
             let font = if width < 60. { 10. } else { 12.5 };
             let measured = draw::text_width(&label, font, 0.34);
-            let symbol = width >= measured + 53.;
+            let symbol = width >= measured + 53. && r.h >= 16.;
             let w = (measured + if symbol { 53. } else { 18. }).min(width);
             let h = (r.h + 18.).min(34.);
             let b = rect(0., 0., w, h).at(pt(r.center().x, (r.y + 30.).min(r.center().y)));
             s.capsule(b, t.badge());
             let text = if symbol {
-                s.disc(
+                s.medallion(
                     rect(b.x + 5., b.center().y - 12., 24., 24.),
                     if self.closing {
                         "square.and.arrow.down"
                     } else {
                         "magnifyingglass"
                     },
-                    BLUE,
                 );
                 rect(b.x + 32., b.y, b.w - 42., b.h)
             } else {
                 b
             };
-            s.center(text, label, font, 0.34, WHITE);
+            s.center(text, label, font, 0.34, if symbol { WHITE } else { SUN });
         }
         self.win.view.set(s)
     }
