@@ -6,6 +6,30 @@
         <description>Most recent changes with links to updates.</description>
         <language>en</language>
         <item>
+            <title>Version 1.5.1</title>
+            <description><![CDATA[
+                <h3>Pastes 1.5.1</h3>
+                <ul>
+                    <li>按选择顺序一次粘贴多条记录。保留来源应用提供的格式和代码缩进，按住 ⌥ 单击可粘贴纯文本。文件默认只拷贝。</li>
+                    <li>按 ⌃⌥O 直接在屏幕上选字，按 ⌘C 复制。识别在本机进行。截图支持原地编辑文字、编号、遮挡和拼图。截图时已打开的 Pastes 面板也会保留在画面中。</li>
+                    <li>在设置中启用访达扩展，即可从右键菜单创建 21 种文件，并在访达原地改名。</li>
+                    <li>图片架可分别收集视频、文件和文件夹。在历史中可仅隐藏已上架的图片。设置页支持直接输入保留数量，权限状态自动刷新。</li>
+                </ul>
+                <p>更新前请保存未完成的编辑并备份历史。需要 Apple Silicon 和 macOS 26.0 或更高版本。沿用 1.5.0 的 Apple Development 证书，尚未完成 Developer ID 公证。</p>
+                <p>Paste multiple records in order, preserve rich text, select text directly on screen and create files in Finder. The shelf can hide duplicates in history. Visible Pastes panels remain in screenshots. Save edits before updating. Requires Apple Silicon and macOS 26.0 or later.</p>
+            ]]></description>
+            <pubDate>Mon, 21 Dec 2026 21:20:11 +0800</pubDate>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <enclosure
+                url="https://github.com/flow2dream/pastes/releases/download/v1.5.1/Pastes-1.5.1-arm64.dmg"
+                sparkle:version="30"
+                sparkle:shortVersionString="1.5.1"
+                length="4482193"
+                type="application/octet-stream"
+                sparkle:edSignature="fFMX6R+VZQCewbCj3neBNRnRvwGSPEVraDzgmpzojUPiDuNwsqDvZA/R3WzmJPbz5vYvePU5pkEDZId24uFQBw=="
+            />
+        </item>
+        <item>
             <title>Version 1.5.0</title>
             <description><![CDATA[
                 <h3>Pastes 1.5.0</h3>
