@@ -8,15 +8,20 @@
         <item>
             <title>Version 1.5.1</title>
             <description><![CDATA[
-                <h3>Pastes 1.5.1</h3>
+                <h3>Pastes 1.5.1 · 自 1.5.0 以来的更新</h3>
+                <p><strong>操作变化</strong>　单击文件、文件夹或视频记录默认只拷贝，切换到目标位置按 ⌘V。也可右键选「粘贴到原应用」。截图时已打开的剪贴板、设置和图片架会保留在画面中，请留意私人内容。</p>
                 <ul>
-                    <li>按选择顺序一次粘贴多条记录。保留来源应用提供的格式和代码缩进，按住 ⌥ 单击可粘贴纯文本。文件默认只拷贝。</li>
-                    <li>按 ⌃⌥O 直接在屏幕上选字，按 ⌘C 复制。识别在本机进行。截图支持原地编辑文字、编号、遮挡和拼图。截图时已打开的 Pastes 面板也会保留在画面中。</li>
-                    <li>在设置中启用访达扩展，即可从右键菜单创建 21 种文件，并在访达原地改名。</li>
-                    <li>图片架可分别收集视频、文件和文件夹。在历史中可仅隐藏已上架的图片。设置页支持直接输入保留数量，权限状态自动刷新。</li>
+                    <li><strong>多选粘贴</strong>　按住 ⌘ 点第一条，继续点选或用 ⇧ 连选，按回车一次提交。可跨搜索结果选择，最多 128 条。文字按顺序合并，图片纵向拼接，文件整组拷贝。</li>
+                    <li><strong>保留原格式</strong>　保留表格、文档和代码的多种格式、缩进与换行。⌥ 单击可粘贴纯文本。复杂表格建议单条粘贴，效果取决于目标应用。</li>
+                    <li><strong>屏幕取字</strong>　按 ⌃⌥O 在原画面拖选文字，⌘C 复制。截图时按 O 可识别选区。支持校对和表格复制。识别在本机进行，历史图片文字搜索默认关闭。</li>
+                    <li><strong>截图与标注</strong>　文字可原地编辑，修复输入框被遮挡的问题。新增编号、高亮、实色遮盖、马赛克、橡皮擦和最多 16 块选区拼图。截图时按 R 可复用上次选区。</li>
+                    <li><strong>访达新建文件</strong>　在「设置 → 通用」启用访达扩展。桌面、访达空白处和单个文件夹的右键菜单可直接创建 21 种文件。允许辅助功能后自动进入原生改名，未授权时按回车改名。</li>
+                    <li><strong>图片架</strong>　视频与文件收集可分别开启，默认关闭。引用卡片保留原件。已上架文件从历史中隐藏，移出后恢复仍保留的记录。图片可选仅隐藏已上架、显示全部或隐藏全部，升级沿用旧偏好。</li>
+                    <li><strong>设置与菜单</strong>　窗口更窄，语言改用下拉菜单，历史和图片架数量可直接输入。三项权限自动刷新，菜单栏可直接搜索历史。修复设置窗口遮住更新提示的问题。</li>
                 </ul>
-                <p>更新前请保存未完成的编辑并备份历史。需要 Apple Silicon 和 macOS 26.0 或更高版本。沿用 1.5.0 的 Apple Development 证书，尚未完成 Developer ID 公证。</p>
-                <p>Paste multiple records in order, preserve rich text, select text directly on screen and create files in Finder. The shelf can hide duplicates in history. Visible Pastes panels remain in screenshots. Save edits before updating. Requires Apple Silicon and macOS 26.0 or later.</p>
+                <p><a href="https://github.com/flow2dream/pastes/releases/tag/v1.5.1">查看完整更新日志、快捷键与旧版升级说明 · Full release notes</a></p>
+                <p>更新前请保存编辑并备份历史。需要 Apple Silicon 和 macOS 26.0 或更高版本。沿用 1.5.0 的 Apple Development 证书，尚未经过 Developer ID 公证。</p>
+                <p><strong>English</strong>　Paste multiple records in order and preserve document, table and code formatting. File records now copy by default. Press ⌘V at the destination. Select text on screen with ⌃⌥O, edit annotations inline and stitch screenshots. Visible Pastes windows stay in captures. Create 21 file types in Finder and rename them in place. The shelf can collect file references and hide duplicates in history. Settings refreshes permissions automatically and no longer covers update prompts. Save edits and back up your data before updating. Requires Apple Silicon and macOS 26.0 or later.</p>
             ]]></description>
             <pubDate>Mon, 21 Dec 2026 21:20:11 +0800</pubDate>
             <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>

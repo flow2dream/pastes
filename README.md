@@ -61,7 +61,7 @@ Plain text, RTF, clipboard pixels and Finder image files are supported. File URL
 
 ### Select and paste multiple records
 
-Click **Select** or ⌘-click a row. Click additional records or use Shift for a range. The badges show paste order. Click a selected row to remove it, then click again to append it. Return submits, Escape cancels. A search keeps the selection and shows the count outside the search results. The context menu offers **Copy selection** for valid selections. **Merge as plain text** appears when a merge can preserve formatting.
+Click **Select** or ⌘-click a row. Click additional records or use Shift for a range. Select up to 128 records in total. The badges show paste order. Click a selected row to remove it, then click again to append it. Return submits, Escape cancels. A search keeps the selection and shows the count outside the search results. The context menu offers **Copy selection** for valid selections. **Merge as plain text** appears when a merge can preserve formatting.
 
 - For one record, Pastes keeps the original whitespace and supports plain text, HTML, RTF, flat RTFD, TSV and selected Office and iWork data. If the clipboard still contains the original copy, Pastes can use it directly. Option-click or use the context menu for plain text. Watch trailing newlines in terminals.
 - Text fragments are joined in order, adding a newline only when neither boundary already contains one. Compatible RTF is merged. A plain-text label identifies selections such as multiple spreadsheets. To retain original table formatting, paste one at a time. Images stack vertically. Files are copied as a group for manual ⌘V. Mixed types must be selected separately.
@@ -75,7 +75,7 @@ Move the pointer to the desired display. Press **⌃⌥O** (**⌃⌥⇧O** in th
 - Press ⌘C, Return or **Copy** to copy only the selection. Direct selection discards the captured image. Esc or right-click exits. In an existing editor, Esc restores the crop and annotations.
 - **Review** is optional. It opens editable results and table conversion. Check inferred columns, spaces and numeric data before use.
 
-Vision runs locally. **Settings → General** offers an optional local search index for text in existing and new history images. It is off by default. Disabling it clears the index. Manual recognition still works. Explicitly copying recognized text creates a normal history record.
+Vision runs locally. **Settings → General → Search text in history images** creates an optional local index for existing and new history images. It is off by default. Disabling it clears the index. Manual recognition still works. Explicitly copying recognized text creates a normal history record.
 
 Open **…** for numbered markers (N), highlights, opaque covers, mosaic, object erasure and screenshot stitching. Add up to 16 areas on the same display, choose their direction, and press ⌘Z to undo edits or return to the preceding area. In the screenshot editor, press R to reuse the last region on the same display. Use a solid cover for sensitive information. Mosaic is a visual effect. Original images kept in earlier history entries remain separate.
 
