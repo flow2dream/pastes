@@ -18,8 +18,26 @@ thread_local! {
 pub fn recording(active: bool) {
     RECORDING.set(active)
 }
+pub(super) fn launching_from_finder() -> bool {
+    QUEUE.with_borrow(|q| {
+        q.iter()
+            .any(|e| matches!(e, Event::NewFile(..) | Event::FolderService(_)))
+    })
+}
+/// AppKit still posts desktop changes to hidden test windows. A real Space
+/// switch or monitor reconfiguration must not tear down a synthetic capture.
+/// Diagnostics can still exercise cancellation by sending events explicitly.
+pub(super) fn desktop_notification(event: Event) {
+    if !TESTING.get() {
+        dispatch(event)
+    }
+}
 pub fn dispatch(event: Event) {
     if !READY.get() {
+        // Launch Services can deliver openURLs before didFinishLaunching.
+        if matches!(event, Event::NewFile(..) | Event::FolderService(_)) {
+            QUEUE.with_borrow_mut(|q| q.push_back(event))
+        }
         return;
     }
     QUEUE.with_borrow_mut(|q| {
@@ -61,6 +79,14 @@ define_class!(
     pub struct Hub;
     unsafe impl NSObjectProtocol for Hub {}
     unsafe impl NSApplicationDelegate for Hub {
+        #[unsafe(method(application:openURLs:))]
+        fn handle_urls(&self,_app:&NSApplication,urls:&NSArray<NSURL>){
+            if urls.len()==1 && let Some(u)=urls.firstObject().and_then(|u|u.absoluteString())
+                && let Some((kind,folder))=pastes::newfile::parse_request(&u.to_string())
+                && create::trusted_sender() {
+                dispatch(Event::NewFile(kind,folder))
+            }
+        }
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn started(&self, _note: &NSNotification) {
             let app = NSApplication::sharedApplication(mt());
@@ -97,9 +123,13 @@ define_class!(
                 }
             });
         }
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn active(&self, _note: &NSNotification) {
+            desktop_notification(Event::Active)
+        }
         #[unsafe(method(applicationDidChangeScreenParameters:))]
         fn screen(&self, _note: &NSNotification) {
-            dispatch(Event::Rescreen)
+            desktop_notification(Event::Rescreen)
         }
     }
     impl Hub {
@@ -123,7 +153,7 @@ define_class!(
         }
         #[unsafe(method(space:))]
         fn space(&self, _n: &NSNotification) {
-            dispatch(Event::Space)
+            desktop_notification(Event::Space)
         }
         #[unsafe(method(foreground:))]
         fn foreground(&self, n: &NSNotification) {
@@ -135,7 +165,14 @@ define_class!(
                         .map(|app| app.processIdentifier())
                 })
                 .unwrap_or_else(ui::front);
-            dispatch(Event::Front(pid))
+            desktop_notification(Event::Front(pid))
+        }
+        #[unsafe(method(createInPastesFolder:userData:error:))]
+        fn new_file(&self,pb:&NSPasteboard,_data:Option<&NSString>,error:*mut *mut NSString){
+            let files=board::files(pb);
+            if let [dir]=files.as_slice() && dir.symlink_metadata().is_ok_and(|m|m.is_dir()){
+                dispatch(Event::FolderService(dir.to_owned()))
+            }else if !error.is_null(){unsafe{*error=R::autorelease_return(ns("请选择一个文件夹 / Select one folder"))}}
         }
         #[unsafe(method(copySelectionToPastes:userData:error:))]
         fn copy_files(&self, pb:&NSPasteboard, _data:Option<&NSString>, error:*mut *mut NSString) {
@@ -280,6 +317,11 @@ impl Hooks {
                     if RECORDING.get() && key == Some(Id::Settings) {
                         dispatch(Event::Key(Id::Settings, b));
                         std::ptr::null_mut()
+                    } else if key == Some(Id::Reader)
+                        && (b.code == 53 || (b.mods == CMD && b.code == 13))
+                    {
+                        dispatch(Event::Press(Id::Reader, Cmd::Close));
+                        std::ptr::null_mut()
                     } else if let Some(id) = key
                         && (matches!(id, Id::History | Id::Settings)
                             && ((id == Id::Settings
@@ -366,9 +408,13 @@ fn edit_menu() {
 pub(super) fn menu_symbol(cmd: &Cmd) -> Option<&'static str> {
     use pastes::library::Remove;
     Some(match cmd {
-        Cmd::History => "doc.on.clipboard",
+        Cmd::SearchHistory => "magnifyingglass",
+        Cmd::ReadHistory(_) | Cmd::ReadShelf(_) | Cmd::ReadPicture | Cmd::ScreenText => {
+            "text.viewfinder"
+        }
         Cmd::Shot => "camera",
         Cmd::Shelf | Cmd::Return => "photo.stack",
+        Cmd::NewAt(_, ext) => pastes::newfile::symbol(ext),
         Cmd::Import => "plus",
         Cmd::Settings => "gearshape",
         Cmd::Quit => "power",
@@ -378,6 +424,8 @@ pub(super) fn menu_symbol(cmd: &Cmd) -> Option<&'static str> {
         Cmd::RevealFiles(_) | Cmd::RevealMedia(_) => "folder",
         Cmd::AddFilesToShelf(_) => "photo.stack",
         Cmd::Paste(_) => "doc.on.clipboard",
+        Cmd::PastePlain(_) | Cmd::SubmitPlain => "text.alignleft",
+        Cmd::Pick(..) | Cmd::CopyPicks => "checklist",
         Cmd::MediaPin(_) | Cmd::PinHistory(_) => "pin",
         Cmd::Destroy | Cmd::DeleteHistory(_) | Cmd::Remove(_, Remove::One) => "trash",
         Cmd::Remove(_, Remove::Left) => "arrow.left.to.line",
@@ -392,6 +440,25 @@ pub(super) fn menu_symbol(cmd: &Cmd) -> Option<&'static str> {
 }
 impl App {
     pub fn menu(&mut self, id: Id, entries: Vec<(&str, Cmd)>, point: Option<Point>) {
+        self.popup(id, entries, point, false);
+    }
+    /// Only the folder Service needs host-side keyboard tracking. Finder Sync
+    /// handles both levels of its own menu without activating this app.
+    pub(super) fn file_menu(&mut self, entries: Vec<(&str, Cmd)>) {
+        self.popup(
+            Id::History,
+            entries,
+            Some(rp(NSEvent::mouseLocation())),
+            true,
+        );
+    }
+    fn popup(
+        &mut self,
+        id: Id,
+        entries: Vec<(&str, Cmd)>,
+        point: Option<Point>,
+        from_service: bool,
+    ) {
         let menu = NSMenu::new(mt());
         menu.setAutoenablesItems(false);
         self.context.clear();
@@ -401,9 +468,7 @@ impl App {
                 continue;
             }
             let item = self.hub.menu_item(title, self.context.len());
-            if cmd == Cmd::History {
-                item.setImage(Some(&Duck::menu_image()));
-            } else if let Some(symbol) = menu_symbol(&cmd)
+            if let Some(symbol) = menu_symbol(&cmd)
                 && let Some(icon) =
                     NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(symbol), None)
             {
@@ -413,6 +478,12 @@ impl App {
             item.setEnabled(cmd != Cmd::Noop);
             menu.addItem(&item);
             self.context.push((id, cmd));
+        }
+        if from_service {
+            if self.prefs.isolated {
+                return;
+            }
+            ui::activate();
         }
         if let Some(p) = point {
             menu.popUpMenuPositioningItem_atLocation_inView(None, np(p), None);
@@ -426,7 +497,9 @@ pub fn run(testing: bool) {
     TESTING.set(testing);
     if testing {
         std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_secs(18));
+            // The integration test includes the first local Vision request.
+            // A cold model load can exceed 18s even when the run loop is live.
+            std::thread::sleep(std::time::Duration::from_secs(45));
             eprintln!("AppKit integration timed out");
             std::process::exit(1);
         });

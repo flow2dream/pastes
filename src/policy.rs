@@ -94,12 +94,19 @@ pub const CMD: u32 = 256;
 pub const SHIFT: u32 = 512;
 pub const ALT: u32 = 2048;
 pub const CTRL: u32 = 4096;
-pub const PREFIX: [&str; 3] = ["hotkey", "captureShortcut", "nativeScreenshotShortcut"];
+// Keep the preferences keyed by action so removing a shortcut cannot shift
+// another action onto an old saved key combination.
+pub const PREFIX: [&str; 4] = [
+    "hotkey",
+    "captureShortcut",
+    "nativeScreenshotShortcut",
+    "selectScreenText",
+];
 const FUNCTION: [u32; 20] = [
     122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90,
 ];
 impl Binding {
-    pub fn defaults(dev: bool) -> [Self; 3] {
+    pub fn defaults(dev: bool) -> [Self; PREFIX.len()] {
         let extra = if dev { SHIFT } else { 0 };
         [
             Binding {
@@ -112,6 +119,10 @@ impl Binding {
             },
             Binding {
                 code: 1,
+                mods: CTRL | ALT | extra,
+            },
+            Binding {
+                code: 31,
                 mods: CTRL | ALT | extra,
             },
         ]
@@ -156,7 +167,11 @@ impl Binding {
         }
         s
     }
-    pub fn validate(self, all: &[Self; 3], index: usize) -> std::result::Result<(), Conflict> {
+    pub fn validate(
+        self,
+        all: &[Self; PREFIX.len()],
+        index: usize,
+    ) -> std::result::Result<(), Conflict> {
         if self.code > 127
             || (self.mods == 0 && !FUNCTION.contains(&self.code))
             || self.mods & !(CMD | SHIFT | CTRL | ALT) != 0

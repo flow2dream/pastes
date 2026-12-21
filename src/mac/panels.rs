@@ -1,7 +1,10 @@
 //! History and settings, rendered in AppKit visual-effect panels. A real text
 //! field handles selection, marked text, VoiceOver and input method composition.
 use super::*;
-use pastes::storage::Snapshot;
+use pastes::{
+    selection::{Action, Picks},
+    storage::Snapshot,
+};
 use std::collections::HashMap;
 use std::{
     cell::Cell,
@@ -60,9 +63,10 @@ pub struct HistoryPanel {
     pub scroll: f64,
     pub maximum: f64,
     pub first: Option<String>,
+    pub picks: Picks,
     pub missing: Vec<String>,
     rows: [Vec<Record>; 2],
-    hide_images: Option<bool>,
+    image_filter: Option<system::ImageVisibility>,
     search_style: Option<(bool, bool, bool)>,
 }
 fn scrollbar(s: &mut Scene, r: Rect, max: f64, scroll: f64, t: Theme) {
@@ -241,9 +245,10 @@ impl HistoryPanel {
             scroll: 0.,
             maximum: 0.,
             first: None,
+            picks: Default::default(),
             missing: vec![],
             rows: Default::default(),
-            hide_images: None,
+            image_filter: None,
             search_style: None,
         }
     }
@@ -272,6 +277,18 @@ impl HistoryPanel {
         self.win.panel.makeFirstResponder(Some(&self.search));
         unsafe { self.search.selectText(None) };
     }
+    pub fn choose(&mut self, snap: &Snapshot, key: &str, extend: bool) -> Result<()> {
+        let entries = self
+            .rows
+            .iter()
+            .flatten()
+            .filter_map(|r| snap.history.get(r.index).map(|s| s.id.as_str()))
+            .collect::<Vec<_>>();
+        if entries.contains(&key) {
+            self.picks.select(key, extend, &entries)?;
+        }
+        Ok(())
+    }
     pub fn release_for_paste(&self) {
         if !self.pinned {
             self.win.hide();
@@ -284,7 +301,7 @@ impl HistoryPanel {
     }
     /// Discard row indices when the owning snapshot or search term changes.
     pub fn invalidate(&mut self) {
-        self.hide_images = None;
+        self.image_filter = None;
     }
     pub fn check_query(&mut self) -> bool {
         let q = self.search.stringValue().to_string();
@@ -329,6 +346,7 @@ impl HistoryPanel {
             p,
             thumbs,
             missing: &mut self.missing,
+            picks: &self.picks,
         };
         s.clip(rect(EDGE - 1., list.y, w - 2. * EDGE + 2., list.h), 20.);
         for (index, group) in self.rows.iter().enumerate() {
@@ -425,17 +443,41 @@ impl HistoryPanel {
             .flatten()
             .next()
             .is_some_and(|r| snap.history[r.index].files.is_some());
-        self.footer(&mut s, p, notice, palette, w, first_is_file);
+        if self.picks.active {
+            self.selection_bar(&mut s, p, palette, snap, notice, w)
+        } else {
+            self.footer(&mut s, p, notice, palette, w, first_is_file)
+        }
         self.win.set_panel(s, palette.theme.solid);
     }
     fn filter(&mut self, p: &Prefs, snap: &Snapshot) {
-        let hide_images = p.hide && p.enabled && snap.library_error.is_none();
-        if self.hide_images != Some(hide_images) {
+        use system::ImageVisibility::{HideAll, HideShelved, ShowAll};
+        let mode = if p.enabled && snap.library_error.is_none() {
+            p.images
+        } else {
+            ShowAll
+        };
+        if self.image_filter != Some(mode) {
+            let shelved = (mode == HideShelved).then(|| snap.shelved_images());
             self.rows.iter_mut().for_each(Vec::clear);
             let q = ns(&self.query);
             let lower = self.query.to_ascii_lowercase();
             for (index, i) in snap.history.iter().enumerate() {
-                if hide_images && i.image {
+                let ocr_match = p.index_text
+                    && !self.query.is_empty()
+                    && i.image
+                    && i.ocr
+                        .as_ref()
+                        .is_some_and(|t| ns(t).localizedCaseInsensitiveContainsString(&q));
+                // Hidden shelf images stay out of recents, but a deliberate
+                // search can find text in them when the user opted in.
+                if i.image
+                    && !ocr_match
+                    && (mode == HideAll
+                        || shelved
+                            .as_ref()
+                            .is_some_and(|ids| ids.contains(i.id.as_str())))
+                {
                     continue;
                 }
                 let mut matched_file = None;
@@ -445,7 +487,9 @@ impl HistoryPanel {
                         if matched_file.is_none() {
                             continue;
                         }
-                    } else if !ns(&i.content).localizedCaseInsensitiveContainsString(&q) {
+                    } else if !ocr_match
+                        && !ns(&i.content).localizedCaseInsensitiveContainsString(&q)
+                    {
                         continue;
                     }
                 }
@@ -456,7 +500,7 @@ impl HistoryPanel {
                     end: rows_height(group) + record_height(i),
                 });
             }
-            self.hide_images = Some(hide_images);
+            self.image_filter = Some(mode);
             self.first = self
                 .rows
                 .iter()
@@ -503,6 +547,25 @@ impl HistoryPanel {
                 p.bindings[2].label()
             ),
         );
+        let multi = rect(shot.x - 63., shot.y, 55., 36.);
+        palette.button(s, multi, hovered(&self.win, multi));
+        let label = if self.picks.active {
+            p.l("取消多选 · Esc", "Cancel selection · Esc")
+        } else {
+            p.l("多选 · ⌘ 点击", "Select multiple · ⌘ click")
+        };
+        s.center(
+            multi,
+            if self.picks.active {
+                p.l("取消", "Cancel")
+            } else {
+                p.l("多选", "Select")
+            },
+            12.5,
+            0.30,
+            palette.accent,
+        );
+        s.hit(multi, Cmd::TogglePicks, label);
         let bar = search_bar(w, h);
         palette.surface(s, bar, 14.);
         if !self.query.is_empty() || self.win.panel.isKeyWindow() {
@@ -514,7 +577,7 @@ impl HistoryPanel {
             palette.accent,
         );
         let search_label = p.l("搜索文字、文件名或类型", "Search text, filenames or types");
-        let style = (p.en, palette.theme.contrast, palette.theme.dark);
+        let style = (p.english(), palette.theme.contrast, palette.theme.dark);
         if self.search_style != Some(style) {
             search_appearance(&self.search, search_label, palette);
             self.search_style = Some(style);
@@ -598,6 +661,141 @@ impl HistoryPanel {
             },
             13.,
             0.12,
+            palette.secondary,
+        );
+    }
+    fn selection_bar(
+        &self,
+        s: &mut Scene,
+        p: &Prefs,
+        palette: Palette,
+        snap: &Snapshot,
+        notice: &str,
+        w: f64,
+    ) {
+        let n = self.picks.ids().len();
+        let action = self.picks.action(&snap.history);
+        let mut help = if n > 1 {
+            p.l("按选择顺序合并", "In selection order")
+        } else {
+            p.l("点选记录 · ⇧ 连选", "Select rows · Shift for range")
+        };
+        let mut ready = true;
+        let label = match action {
+            Action::Empty => {
+                ready = false;
+                p.l("粘贴", "Paste").to_owned()
+            }
+            Action::Missing => {
+                help = p.l(
+                    "有记录已移除，请重新选择",
+                    "Selection changed. Select again.",
+                );
+                ready = false;
+                p.l("已失效", "Unavailable").into()
+            }
+            Action::Mixed => {
+                help = p.l("文字、图片、文件请分开选择", "Select one kind at a time");
+                ready = false;
+                p.l("混合类型", "Mixed types").into()
+            }
+            Action::Files(count) => {
+                help = p.l("保留原件 · 不自动粘贴", "References only · Copy only");
+                if p.english() {
+                    format!("Copy {count} files")
+                } else {
+                    format!("拷贝 {count} 项")
+                }
+            }
+            Action::Images => {
+                help = p.l("按选择顺序纵向拼图", "Join images vertically");
+                if p.english() {
+                    format!("Join {n} images")
+                } else {
+                    format!("拼接 {n} 张")
+                }
+            }
+            Action::Text { plain } => {
+                if plain {
+                    help = p.l("按顺序换行 · 仅文字", "In order · Plain text");
+                }
+                if plain {
+                    if p.english() {
+                        format!("Paste {n} as text")
+                    } else {
+                        format!("粘贴 {n} 条纯文本")
+                    }
+                } else if p.english() {
+                    format!("Paste {n}")
+                } else {
+                    format!("粘贴 {n} 条")
+                }
+            }
+            Action::Single => p.l("粘贴 1 条", "Paste 1").into(),
+        };
+        let copy = self.needs_paste_access && ready && !matches!(action, Action::Files(_));
+        let label = if copy {
+            if p.english() {
+                format!("Copy {n}")
+            } else {
+                format!("复制 {n} 条")
+            }
+        } else {
+            label
+        };
+        let width = (draw::text_width(&label, 13., 0.34) + 52.).clamp(96., 186.);
+        let b = rect(w - EDGE - width, 8., width, 34.);
+        if ready {
+            s.sunny(b, 13., hovered(&self.win, b));
+            s.hit(b, Cmd::SubmitPicks, label.clone());
+            s.icon(rect(b.right() - 28., b.y + 10., 14., 14.), "return", NAVY)
+        } else {
+            s.fill(b, 13., palette.hover)
+        }
+        s.center(
+            rect(b.x, b.y, b.w - if ready { 17. } else { 0. }, b.h),
+            label,
+            13.,
+            0.34,
+            if ready { NAVY } else { palette.secondary },
+        );
+        let hidden = if self.query.is_empty() {
+            0
+        } else {
+            n.saturating_sub(
+                self.rows
+                    .iter()
+                    .flatten()
+                    .filter(|r| {
+                        snap.history
+                            .get(r.index)
+                            .is_some_and(|v| self.picks.index(&v.id).is_some())
+                    })
+                    .count(),
+            )
+        };
+        let outside = if p.english() {
+            format!("{hidden} outside search")
+        } else {
+            format!("含搜索外 {hidden} 条")
+        };
+        let helper = if !notice.is_empty() {
+            notice
+        } else if !ready {
+            help
+        } else if hidden > 0 {
+            &outside
+        } else if copy {
+            p.l("未授权自动粘贴 · 仅复制", "No paste access · Copy only")
+        } else {
+            help
+        };
+        s.icon(rect(EDGE + 5., 17., 16., 16.), "checklist", palette.accent);
+        s.text(
+            rect(EDGE + 29., 8., b.x - EDGE - 32., 34.),
+            helper,
+            12.5,
+            0.16,
             palette.secondary,
         );
     }
@@ -774,7 +972,7 @@ impl FileRow {
             if let Some(index) = matched_file {
                 return Self {
                     title: clean(items[index].name()),
-                    detail: if p.en {
+                    detail: if p.english() {
                         format!("Copy all {n} items")
                     } else {
                         format!("整组复制 {n} 项")
@@ -794,7 +992,7 @@ impl FileRow {
             }
             Self {
                 title,
-                detail: if p.en {
+                detail: if p.english() {
                     format!("{n} items")
                 } else {
                     format!("共 {n} 项")
@@ -821,6 +1019,7 @@ struct RecordRows<'a> {
     p: &'a Prefs,
     thumbs: &'a Thumbs,
     missing: &'a mut Vec<String>,
+    picks: &'a Picks,
 }
 impl RecordRows<'_> {
     fn draw(
@@ -849,7 +1048,18 @@ impl RecordRows<'_> {
                 0.65,
             );
         }
-        if hover {
+        let picked = self.picks.index(&entry.id);
+        if picked.is_some() {
+            s.fill(
+                rect(row.x, row.y + 1., row.w, row.h - 2.),
+                14.,
+                if palette.theme.dark {
+                    Color(0x564529, 1.)
+                } else {
+                    Color(0xfff4cc, 1.)
+                },
+            )
+        } else if hover {
             s.fill(
                 rect(row.x, row.y + 1., row.w, row.h - 2.),
                 15.,
@@ -869,6 +1079,8 @@ impl RecordRows<'_> {
             (p.l("图片", "Image"), "photo", draw::TEAL)
         } else if link {
             (p.l("链接", "Link"), "link", draw::TEAL)
+        } else if entry.info.table {
+            (p.l("表格", "Table"), "tablecells", draw::TEAL)
         } else if entry.rich {
             (p.l("富文本", "Rich text"), "textformat", draw::INDIGO)
         } else {
@@ -878,7 +1090,12 @@ impl RecordRows<'_> {
         let title = if let Some(ref f) = file {
             f.title.as_str()
         } else if entry.image {
-            kind
+            entry
+                .ocr
+                .as_deref()
+                .filter(|s| p.index_text && !s.is_empty())
+                .and_then(|s| s.lines().next())
+                .unwrap_or(kind)
         } else {
             lines.next().unwrap_or(kind)
         };
@@ -905,7 +1122,20 @@ impl RecordRows<'_> {
                 };
                 format!("{} · {tip}", p.l("粘贴到原输入框", "Paste at cursor"))
             };
-            s.hit(hit, history_action(entry), tip);
+            if self.picks.active {
+                let action = if picked.is_some() {
+                    p.l("取消选择", "Deselect")
+                } else {
+                    p.l("选择", "Select")
+                };
+                s.hit(
+                    hit,
+                    Cmd::Pick(entry.id.clone(), false),
+                    format!("{action} · {preview}"),
+                )
+            } else {
+                s.hit(hit, history_action(entry), tip)
+            }
         }
         let badge = rect(row.x + 9., row.center().y - 19., 38., 38.);
         if entry.image
@@ -925,13 +1155,15 @@ impl RecordRows<'_> {
             palette.symbol(s, badge, glyph, if pinned { palette.gold } else { tint });
         }
         let x = row.x + 60.;
-        let width = row.w - 136.;
+        let width = row.w - if self.picks.active { 108. } else { 136. };
         let time = NSDateFormatter::localizedStringFromDate_dateStyle_timeStyle(
             &NSDate::dateWithTimeIntervalSince1970(entry.timestamp),
             NSDateFormatterStyle::NoStyle,
             NSDateFormatterStyle::ShortStyle,
         );
-        let meta = if entry.image {
+        let meta = if entry.info.partial {
+            format!("{kind} · {} · {time}", p.l("部分格式", "Partial"))
+        } else if entry.image {
             time.to_string()
         } else {
             format!("{kind}  ·  {time}")
@@ -968,6 +1200,22 @@ impl RecordRows<'_> {
             0.12,
             palette.secondary,
         );
+        if self.picks.active {
+            let bubble = rect(row.right() - 40., row.center().y - 11.5, 23., 23.);
+            if let Some(pos) = picked {
+                s.oval(bubble, SUN, 0.);
+                s.center(
+                    bubble,
+                    pos.to_string(),
+                    if pos < 100 { 12. } else { 10. },
+                    0.44,
+                    NAVY,
+                )
+            } else {
+                s.oval(bubble.inset(1.5), palette.secondary.a(0.64), 1.4)
+            }
+            return;
+        }
         for (offset, name, cmd, tip) in [
             (
                 70.,

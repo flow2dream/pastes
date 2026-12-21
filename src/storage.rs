@@ -24,6 +24,62 @@ pub struct Snapshot {
     pub can_undo: bool,
     pub library_error: Option<String>,
 }
+impl Snapshot {
+    pub fn files(&self, key: &str) -> Option<&crate::files::FileSelection> {
+        self.history
+            .iter()
+            .find(|row| row.id == key)?
+            .files
+            .as_ref()
+    }
+    /// Links are written when the image and its history row commit together.
+    /// Use the visible snapshot so removal, eviction and returning a floating
+    /// image are reflected without loading image blobs or changing storage.
+    pub fn shelved_images(&self) -> std::collections::HashSet<&str> {
+        if self.library_error.is_some() {
+            return Default::default();
+        }
+        self.shelf
+            .iter()
+            .filter(|item| !item.hidden && item.kind == crate::library::Kind::Image)
+            .filter_map(|item| item.history.as_deref())
+            .collect()
+    }
+    /// Only visible links in a usable shelf supersede Finder history. Managed
+    /// images have their own visibility setting and never match a file path.
+    pub fn shelf_paths(&self) -> std::collections::HashSet<PathBuf> {
+        if self.library_error.is_some() {
+            return Default::default();
+        }
+        self.shelf
+            .iter()
+            .filter(|item| !item.hidden)
+            .filter_map(|item| item.source.as_ref().map(|file| file.path.clone()))
+            .collect()
+    }
+    /// Project the UI snapshot only. Original groups and pins survive removal,
+    /// undo, changes to shelf capacity, and opening a history-only session.
+    pub fn hide_shelved_files(&mut self) {
+        let paths = self.shelf_paths();
+        if paths.is_empty() {
+            return;
+        }
+        self.history.retain_mut(|row| {
+            let Some(files) = row.files.take() else {
+                return true;
+            };
+            let before = files.items().len();
+            let Some(remaining) = files.excluding(&paths) else {
+                return false;
+            };
+            if before != remaining.items().len() {
+                row.content = remaining.path_text();
+            }
+            row.files = Some(remaining);
+            true
+        });
+    }
+}
 impl Storage {
     pub fn open(folder: &Path, limit: Limit) -> Result<Self> {
         Self::open_inner(folder, limit, false)

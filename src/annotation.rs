@@ -9,14 +9,24 @@ pub enum Tool {
     Arrow,
     Pen,
     Text,
+    Cover,
+    Highlight,
+    Number,
+    Mosaic,
+    Eraser,
 }
-pub const TOOLS: [Tool; 6] = [
+pub const TOOLS: [Tool; 11] = [
     Tool::Select,
     Tool::Rectangle,
     Tool::Ellipse,
     Tool::Arrow,
     Tool::Pen,
     Tool::Text,
+    Tool::Cover,
+    Tool::Highlight,
+    Tool::Number,
+    Tool::Mosaic,
+    Tool::Eraser,
 ];
 pub const COLORS: [u32; 8] = [
     0xff3b30, 0xff9600, 0xffd60a, 0x30d158, 0x0080ff, 0xaa43ee, 0x111111, 0xffffff,
@@ -30,6 +40,7 @@ pub struct Mark {
     pub color: usize,
     pub width: f64,
     pub text: String,
+    pub font_size: f64,
 }
 impl Mark {
     pub fn bounds(&self) -> Rect {
@@ -196,7 +207,19 @@ impl Document {
     /// The UI owns the draft. Only a confirmed text operation changes the
     /// document, and changing both the string and its style is one undo step.
     pub fn commit_text(&mut self, index: Option<usize>, bounds: Rect, text: String, color: usize) {
+        self.commit_label(index, bounds, text, color, bounds.h * 0.74)
+    }
+    pub fn commit_label(
+        &mut self,
+        index: Option<usize>,
+        bounds: Rect,
+        text: String,
+        color: usize,
+        font_size: f64,
+    ) {
         if text.trim().is_empty()
+            || !font_size.is_finite()
+            || font_size <= 0.
             || color >= COLORS.len()
             || bounds.w <= 0.
             || bounds.h <= 0.
@@ -217,6 +240,7 @@ impl Document {
             color,
             width: index.map_or(self.width, |i| self.marks[i].width),
             text,
+            font_size,
         };
         if let Some(i) = index {
             self.marks[i] = mark;
@@ -241,6 +265,27 @@ impl Document {
         let previous = self.marks.clone();
         let gesture = match self.tool {
             Tool::Text => return false,
+            Tool::Eraser => {
+                self.selected = self.hit(p, tol);
+                self.delete();
+                return false;
+            }
+            Tool::Number => {
+                let radius = (tol * 2.4).max(9.);
+                self.marks.push(Mark {
+                    tool: Tool::Number,
+                    start: pt(p.x - radius, p.y - radius),
+                    end: pt(p.x + radius, p.y + radius),
+                    path: vec![],
+                    color: self.color,
+                    width: self.width,
+                    text: String::new(),
+                    font_size: 0.,
+                });
+                self.selected = Some(self.marks.len() - 1);
+                self.checkpoint(previous);
+                return false;
+            }
             Tool::Select => {
                 if let Some(corner) = self.handle_at(p, tol) {
                     Gesture::Resize(corner)
@@ -262,6 +307,7 @@ impl Document {
                     color: self.color,
                     width: self.width,
                     text: String::new(),
+                    font_size: 0.,
                 });
                 self.selected = Some(self.marks.len() - 1);
                 Gesture::Draw

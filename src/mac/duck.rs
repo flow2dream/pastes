@@ -16,18 +16,6 @@ pub enum Duck {
 }
 
 impl Duck {
-    pub fn menu_image() -> R<NSImage> {
-        // NSMenu uses the image's intrinsic point size. Keep a separate small
-        // representation so the sizing of the panel and prompt art is stable.
-        thread_local! {
-            static MENU: R<NSImage> = {
-                let icon=board::image(include_bytes!("../../assets/Duck/Head.png")).expect("duck menu icon");
-                icon.setSize(NSSize::new(21.,16.));
-                icon
-            };
-        }
-        MENU.with(Clone::clone)
-    }
     pub fn image(self) -> R<NSImage> {
         thread_local! {
             static POSES: [OnceCell<R<NSImage>>; 4] = const { [const { OnceCell::new() }; 4] };

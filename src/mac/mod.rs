@@ -97,6 +97,7 @@ use draw::{BLACK, BLUE, Color, RED, Scene, Theme, WHITE};
 #[derive(Debug, Clone, PartialEq)]
 enum Cmd {
     History,
+    SearchHistory,
     Settings,
     SettingsPage(panels::Page),
     Shelf,
@@ -106,6 +107,20 @@ enum Cmd {
     KeepPanel,
     Clear,
     Paste(String),
+    ReadHistory(String),
+    ReadShelf(String),
+    ReadAll,
+    ReadMode(bool),
+    CopyRead,
+    IndexText,
+    PastePlain(String),
+    NewAt(PathBuf, &'static str),
+    FinderSettings,
+    TogglePicks,
+    Pick(String, bool),
+    SubmitPicks,
+    SubmitPlain,
+    CopyPicks,
     PinHistory(String),
     DeleteHistory(String),
     CopyHistory(String),
@@ -117,7 +132,15 @@ enum Cmd {
     Toggle(&'static str),
     Record(usize),
     SetHistory,
+    CommitHistory(String),
     SetShelf,
+    CommitShelf(String),
+    ShelfMode,
+    ChooseShelfMode(bool),
+    ImageVisibility,
+    ChooseImageVisibility(system::ImageVisibility),
+    FinderHelp,
+    RenameHelp,
     Import,
     Purge,
     AutoPaste,
@@ -127,6 +150,7 @@ enum Cmd {
     Update,
     Project,
     Language,
+    ChooseLanguage(system::Language),
     SolidPanels,
     ResetKeys,
     AutoUpdate,
@@ -146,6 +170,16 @@ enum Cmd {
     CopyFloat,
     EditFloat,
     Tool(usize),
+    MoreTools,
+    AddRegion,
+    RegionAxis,
+    LastRegion,
+    ReadPicture,
+    ScreenText,
+    SelectTextAll,
+    CopyScreenText,
+    ReviewText,
+    EndText,
     Swatch(usize),
     Size(usize),
     TextAccept,
@@ -166,7 +200,11 @@ enum Cmd {
     LogCopy,
     Noop,
 }
+mod create;
+mod memo;
+mod reader;
 mod ui;
+mod vision;
 use ui::{Event, Id, Mouse, Window};
 mod runtime;
 use runtime::dispatch;
@@ -174,6 +212,7 @@ mod app;
 use app::App;
 mod system;
 use system::Prefs;
+mod batch;
 mod panels;
 mod paste;
 mod shelf;

@@ -1,6 +1,6 @@
-//! Optional animation origin for images copied from another application.
-//! Only ask for image roles and layout after a public image copy. No key tap,
-//! AX text/value access, permission prompt or persistent click history.
+//! Limited AX access for copied-image animation and Finder inline rename.
+//! No AX text/value access, permission prompt or persistent click history.
+pub(super) mod finder;
 use super::*;
 use std::{
     ffi::c_void,
@@ -28,6 +28,10 @@ unsafe extern "C" {
 }
 /// Only references from Create, Copy or explicit retain are wrapped here.
 struct Owned(Ref);
+pub(super) fn accessibility_trusted() -> bool {
+    // Only a read-only check. Never prompt or inspect another application.
+    unsafe { AXIsProcessTrusted() != 0 }
+}
 impl Drop for Owned {
     fn drop(&mut self) {
         unsafe { CFRelease(self.0) }
@@ -98,7 +102,7 @@ pub struct Request {
 impl Request {
     pub fn current(click: Option<(i32, Point, Instant)>) -> Option<Self> {
         let pid = ui::front();
-        if pid <= 0 || pid == std::process::id() as i32 || unsafe { AXIsProcessTrusted() } == 0 {
+        if pid <= 0 || pid == std::process::id() as i32 || !accessibility_trusted() {
             return None;
         }
         let displays = ui::screens().into_iter().map(|s| rr(s.frame())).collect();

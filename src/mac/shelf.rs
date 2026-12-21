@@ -95,6 +95,16 @@ struct Flight {
     finish: Option<u64>,
 }
 impl Shelf {
+    pub(super) fn pause_for_capture(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.click = None;
+        self.pressed = None;
+    }
+    pub(super) fn defer_auto_hide(&mut self) {
+        if self.win.visible() {
+            self.reveal = Some(Instant::now() + Duration::from_millis(1600));
+        }
+    }
     pub fn new() -> Self {
         Self {
             win: Window::new(Id::Shelf, rect(0., 0., 720., 210.)),
@@ -168,7 +178,7 @@ impl App {
         self.shelf.win.panel.setIgnoresMouseEvents(false);
         if self.prefs.adaptive && self.shelf.page_width != screen.w {
             self.shelf.page_width = screen.w;
-            self.update_limit(self.prefs.clone())
+            self.resize_shelf_limit()
         }
         if !self.shelf.win.visible() {
             self.shelf.scroll = 0.;
@@ -403,23 +413,28 @@ impl App {
             s.pop();
             s.hit(card.inset(-7.), Cmd::Media(item.id.clone()), &item.title);
         }
+        let import_x = if self.snap.shelf.is_empty() {
+            w - 52.
+        } else {
+            w - 99.
+        };
         let buttons = [
             (
                 w - 52.,
                 "camera.fill",
                 Cmd::Shot,
                 p.l("框选截图", "Screenshot"),
-                true,
+                !self.snap.shelf.is_empty(),
             ),
             (
-                w - 99.,
+                import_x,
                 "plus",
                 Cmd::Import,
                 p.l("导入文件", "Import"),
                 true,
             ),
             (
-                w - 146.,
+                import_x - 47.,
                 "arrow.uturn.backward",
                 Cmd::Undo,
                 p.l("撤销移除", "Undo removal"),
@@ -592,6 +607,11 @@ impl App {
             }
             t < 1.
         });
+        // Moving across the selection overlay must not trigger shelf hover,
+        // long-press or expiry while ScreenCaptureKit is still taking a frame.
+        if self.capturing {
+            return;
+        }
         if self
             .shelf
             .click
@@ -697,7 +717,8 @@ impl App {
                 false,
                 move |s| board::thumbnail(&fs::read(s.library.path(&k)?)?, 1600),
                 move |a, r| {
-                    if a.shelf.preview_key.as_ref() != Some(&key)
+                    if a.capturing
+                        || a.shelf.preview_key.as_ref() != Some(&key)
                         || a.item(&key).is_none_or(|i| i.digest != digest)
                         || !a.shelf.win.visible()
                         || NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(
@@ -736,10 +757,81 @@ impl App {
 }
 
 impl App {
+    pub(super) fn shelf_menu(&self, item: &Item) -> Vec<(&'static str, Cmd)> {
+        let l = |zh: &'static str, en: &'static str| self.prefs.l(zh, en);
+        let key = &item.id;
+        let copy = if item.kind == Kind::Image {
+            l("复制", "Copy")
+        } else {
+            l("拷贝到剪贴板", "Copy to Clipboard")
+        };
+        let mut entries = vec![(copy, Cmd::MediaCopy(key.clone()))];
+        if item.kind == Kind::Image {
+            entries.push((
+                l("提取图片文字…", "Extract text…"),
+                Cmd::ReadShelf(key.clone()),
+            ));
+        }
+        if item.source.is_some() {
+            entries.push((
+                l("在访达中显示", "Show in Finder"),
+                Cmd::RevealMedia(key.clone()),
+            ));
+        }
+        if item.kind != Kind::File {
+            entries.push((
+                l("悬浮参考", "Float above windows"),
+                Cmd::Float(key.clone()),
+            ));
+            entries.push((
+                if item.kind == Kind::Image {
+                    l("编辑…", "Edit…")
+                } else {
+                    l("播放与裁剪…", "Play and trim…")
+                },
+                Cmd::Edit(key.clone()),
+            ));
+        }
+        entries.push((l("打开", "Open"), Cmd::Open(key.clone())));
+        if item.source.is_none() {
+            entries.push((l("另存为…", "Save as…"), Cmd::Export(key.clone())));
+        }
+        entries.extend([
+            (
+                if item.pinned {
+                    l("取消固定", "Unpin")
+                } else {
+                    l("固定", "Pin")
+                },
+                Cmd::MediaPin(key.clone()),
+            ),
+            ("", Cmd::Noop),
+            (
+                l("移除此项", "Remove this item"),
+                Cmd::Remove(key.clone(), Remove::One),
+            ),
+        ]);
+        if let Some(index) = self.snap.shelf.iter().position(|v| &v.id == key) {
+            if index > 0 {
+                entries.push((
+                    l("移除左侧所有项目", "Remove all to the left"),
+                    Cmd::Remove(key.clone(), Remove::Left),
+                ));
+            }
+            if index + 1 < self.snap.shelf.len() {
+                entries.push((
+                    l("移除右侧所有项目", "Remove all to the right"),
+                    Cmd::Remove(key.clone(), Remove::Right),
+                ));
+            }
+        }
+        if self.snap.can_undo {
+            entries.push((l("撤销移除", "Undo removal"), Cmd::Undo));
+        }
+        entries
+    }
     pub fn shelf_input(&mut self, k: Mouse, p: Point, e: &NSEvent) -> Result<()> {
         let hit = self.shelf.win.view.hit(p);
-        let pref = self.prefs.clone();
-        let l = |zh: &'static str, en: &'static str| pref.l(zh, en);
         match k {
             Mouse::Down => {
                 self.shelf.dismiss_preview();
@@ -789,67 +881,7 @@ impl App {
                     self.shelf.click = None;
                     self.shelf.focus = Some(key.clone());
                     self.render_shelf();
-                    let copy = if item.kind == Kind::Image {
-                        l("复制", "Copy")
-                    } else {
-                        l("拷贝到剪贴板", "Copy to Clipboard")
-                    };
-                    let mut entries = vec![(copy, Cmd::MediaCopy(key.clone()))];
-                    if item.source.is_some() {
-                        entries.push((
-                            l("在访达中显示", "Show in Finder"),
-                            Cmd::RevealMedia(key.clone()),
-                        ));
-                    }
-                    if item.kind != Kind::File {
-                        entries.push((
-                            l("悬浮参考", "Float above windows"),
-                            Cmd::Float(key.clone()),
-                        ));
-                        entries.push((
-                            if item.kind == Kind::Image {
-                                l("编辑…", "Edit…")
-                            } else {
-                                l("播放与裁剪…", "Play and trim…")
-                            },
-                            Cmd::Edit(key.clone()),
-                        ));
-                    }
-                    entries.push((l("打开", "Open"), Cmd::Open(key.clone())));
-                    if item.source.is_none() {
-                        entries.push((l("另存为…", "Save as…"), Cmd::Export(key.clone())));
-                    }
-                    entries.extend([
-                        (
-                            if item.pinned {
-                                l("取消固定", "Unpin")
-                            } else {
-                                l("固定", "Pin")
-                            },
-                            Cmd::MediaPin(key.clone()),
-                        ),
-                        ("", Cmd::Noop),
-                        (
-                            l("移除此项", "Remove this item"),
-                            Cmd::Remove(key.clone(), Remove::One),
-                        ),
-                        (
-                            l("移除左侧所有项目", "Remove all to the left"),
-                            Cmd::Remove(key.clone(), Remove::Left),
-                        ),
-                        (
-                            l("移除右侧所有项目", "Remove all to the right"),
-                            Cmd::Remove(key, Remove::Right),
-                        ),
-                        (
-                            l("撤销移除", "Undo removal"),
-                            if self.snap.can_undo {
-                                Cmd::Undo
-                            } else {
-                                Cmd::Noop
-                            },
-                        ),
-                    ]);
+                    let entries = self.shelf_menu(&item);
                     self.menu(Id::Shelf, entries, Some(rp(NSEvent::mouseLocation())));
                 }
             }
@@ -959,15 +991,10 @@ impl App {
                         }
                     },
                     move |a, r| {
-                        let files = match &r {
-                            Ok(board::Prepared::Files(files)) => Some(files.clone()),
-                            _ => None,
-                        };
+                        // A shelf copy is already represented by its card.
+                        // Board::commit marks it as ours, avoiding a new row.
                         match a.board.commit(request, r) {
                             Ok(Some(_)) => {
-                                if let Some(files) = files {
-                                    a.remember_file_copy(files, false);
-                                }
                                 a.shelf.copied = Some((key, Instant::now()));
                                 a.render_shelf()
                             }

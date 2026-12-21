@@ -7,6 +7,8 @@ use pastes::{
     library::{Item, Target},
 };
 use std::time::{Duration, Instant};
+mod extras;
+mod scan;
 mod typing;
 use typing::Draft;
 #[derive(Clone)]
@@ -14,6 +16,7 @@ pub enum Source {
     Shot,
     Shelf(Item),
     Float(u64),
+    Picture(Option<Rect>),
 }
 #[derive(Clone)]
 enum Drag {
@@ -32,6 +35,10 @@ pub struct Editor {
     pub pixels: Rect,
     pub selection: Option<Rect>,
     pub doc: Document,
+    pub parts: Vec<(Rect, Document)>,
+    pub horizontal: bool,
+    extras: bool,
+    scan: Option<scan::Scan>,
     drag: Option<Drag>,
     draft: Option<Draft>,
     hover: Option<(Cmd, Instant)>,
@@ -55,9 +62,18 @@ fn mark_scene(
     dest: Rect,
     editing: bool,
     replacing: Option<usize>,
+    bitmap: &NSBitmapImageRep,
 ) {
     let scale = dest.w / source.w;
-    for (i, m) in doc.marks.iter().enumerate() {
+    let mut number = 0;
+    // Opaque masks must remain opaque even if a later effect samples the
+    // original bitmap. Pixel alignment also prevents a one-pixel fringe.
+    let marks = doc.marks.iter().enumerate();
+    for (i, m) in marks
+        .clone()
+        .filter(|(_, m)| m.tool != Tool::Cover)
+        .chain(marks.filter(|(_, m)| m.tool == Tool::Cover))
+    {
         if replacing == Some(i) {
             continue;
         }
@@ -68,7 +84,37 @@ fn mark_scene(
         let c = Color(COLORS[m.color], 1.);
         let w = (m.width * scale).max(0.7);
         match m.tool {
-            Tool::Select => {}
+            Tool::Select | Tool::Eraser => {}
+            Tool::Cover => scene.fill(r.integral(), 0., c),
+            Tool::Highlight => scene.fill(r, 2.0f64.min(r.h * 0.3), c.a(0.36)),
+            Tool::Number => {
+                number += 1;
+                let d = r.w.min(r.h);
+                let circle = rect(0., 0., d, d).at(r.center());
+                scene.oval(circle, c, 0.);
+                let ink = if matches!(m.color, 1..=3 | 7) {
+                    NAVY
+                } else {
+                    WHITE
+                };
+                scene.oval(circle.inset(0.75 * scale), ink.a(0.8), scale.max(0.75));
+                scene.center(
+                    circle,
+                    number.to_string(),
+                    (d * if number >= 100 { 0.33 } else { 0.48 }).max(2.),
+                    0.58,
+                    ink,
+                );
+            }
+            Tool::Mosaic => {
+                if let Some((sample, img)) = extras::pixelate(bitmap, m.bounds(), m.width) {
+                    scene
+                        .ops
+                        .push(draw::Paint::Pixelated(source.map_rect(sample, dest), img));
+                } else {
+                    scene.fill(r.integral(), 0., BLACK)
+                }
+            }
             Tool::Rectangle => scene.border(r, 0., c, w),
             Tool::Ellipse => scene.oval(r, c, w),
             Tool::Arrow => {
@@ -85,7 +131,7 @@ fn mark_scene(
             Tool::Text => scene.ops.push(draw::Paint::Annotation(
                 r,
                 m.text.clone(),
-                (r.h * typing::FONT_RATIO).max(2.),
+                (m.font_size * scale).max(1.),
                 c,
             )),
         }
@@ -137,11 +183,19 @@ impl Editor {
         let shot = matches!(source, Source::Shot);
         let area = if shot {
             win.bounds()
+        } else if let Source::Picture(placement) = source {
+            let preview = rect(28., 84., frame.w - 56., frame.h - 128.);
+            placement
+                .filter(|r| r.w <= frame.w && r.h <= frame.h)
+                .map(|r| r.shift(pt(-frame.x, -frame.y)).inside(win.bounds()))
+                .unwrap_or_else(|| preview.fit(pixels.size(), true))
         } else {
             rect(28., 128., frame.w - 56., frame.h - 198.).fit(pixels.size(), true)
         };
         let mut art = Scene::default();
-        if !shot {
+        if matches!(source, Source::Picture(Some(_))) {
+            art.fill(win.bounds(), 0., Color(0x08142b, 0.36));
+        } else if !shot {
             art.gradient(
                 win.bounds(),
                 0.,
@@ -158,7 +212,15 @@ impl Editor {
             art.fill(area, 10., Color(0x202636, 1.));
             art.pop();
         }
-        art.image(area, &image, if shot { 0. } else { 10. });
+        art.image(
+            area,
+            &image,
+            if shot || matches!(source, Source::Picture(_)) {
+                0.
+            } else {
+                10.
+            },
+        );
         win.view.set_artwork(art);
         let selection = if shot { None } else { Some(area) };
         Ok(Self {
@@ -169,6 +231,10 @@ impl Editor {
             pixels,
             selection,
             doc: Document::default(),
+            parts: vec![],
+            horizontal: false,
+            extras: false,
+            scan: None,
             drag: None,
             draft: None,
             hover: None,
@@ -176,11 +242,27 @@ impl Editor {
             busy: false,
         })
     }
+    fn previous_area(&self, a: [f64; 8]) -> Option<Rect> {
+        let screen = rect(a[0], a[1], a[2], a[3]);
+        let part = rect(a[4], a[5], a[6], a[7]);
+        (self.win.frame() == screen
+            && part.w >= 3.
+            && part.h >= 3.
+            && self.area.contains(part.origin())
+            && self.area.contains(pt(part.right(), part.top())))
+        .then_some(part)
+    }
     fn shot(&self) -> bool {
         matches!(self.source, Source::Shot)
     }
     pub fn output(&self) -> Result<(Vec<u8>, Rect)> {
         let selection = self.selection.ok_or("Select a region")?;
+        if !self.parts.is_empty() {
+            return self.collage(selection);
+        }
+        self.render_area(selection, &self.doc)
+    }
+    fn render_area(&self, selection: Rect, doc: &Document) -> Result<(Vec<u8>, Rect)> {
         let crop = if self.shot() {
             crop(selection, self.area, self.pixels.size()).ok_or("Empty selection")?
         } else {
@@ -194,12 +276,12 @@ impl Editor {
         let pixels = rect(crop.x, self.pixels.h - crop.top(), crop.w, crop.h);
         let mut scene = Scene::default();
         scene.image(local, &im, 0.);
-        mark_scene(&mut scene, &self.doc, pixels, local, false, None);
+        mark_scene(&mut scene, doc, pixels, local, false, None, &self.bitmap);
         let origin = self
             .pixels
             .map_rect(pixels, self.area)
             .shift(self.win.frame().origin());
-        let png = if self.doc.marks.is_empty() {
+        let png = if doc.marks.is_empty() {
             board::as_png(&NSBitmapImageRep::initWithCGImage(
                 NSBitmapImageRep::alloc(),
                 &subset,
@@ -210,6 +292,10 @@ impl Editor {
         Ok((png, origin))
     }
     pub fn render(&self, p: &Prefs) {
+        if let Some(scan) = &self.scan {
+            self.draw_scan(scan, p);
+            return;
+        }
         let b = self.win.bounds();
         let mut s = Scene::default();
         let shot = self.shot();
@@ -219,7 +305,33 @@ impl Editor {
         }
         let l = |zh: &'static str, en: &'static str| p.l(zh, en);
         let mut dimensions = None;
-        let tip = if self.doc.tool == Tool::Text {
+        let tip = if !self.parts.is_empty() {
+            if self.selection.is_some() {
+                l(
+                    "拼图模式   ·   追加选区继续   ·   ⌘Z 退回上一区域",
+                    "Collage   ·   Add area to continue   ·   ⌘Z goes back",
+                )
+            } else {
+                l(
+                    "继续框选   ·   ⌘Z 返回上一块   ·   Esc 取消拼图",
+                    "Select another area   ·   ⌘Z goes back   ·   Esc cancels",
+                )
+            }
+        } else if self.doc.tool == Tool::Cover {
+            l(
+                "拖动覆盖敏感内容 · 导出为实色",
+                "Drag to redact with a solid color",
+            )
+        } else if self.doc.tool == Tool::Mosaic {
+            l(
+                "拖动添加马赛克 · 敏感信息请用遮盖",
+                "Drag to pixelate · Use Cover for sensitive data",
+            )
+        } else if self.doc.tool == Tool::Eraser {
+            l("点击要移除的标注", "Click an annotation to erase it")
+        } else if self.doc.tool == Tool::Number {
+            l("点按添加连续编号", "Click to number steps")
+        } else if self.doc.tool == Tool::Text {
             l(
                 "点按图片添加文字   ·   双击文字可修改",
                 "Click to add text   ·   Double-click text to edit",
@@ -227,8 +339,8 @@ impl Editor {
         } else if shot {
             if self.selection.is_none() {
                 l(
-                    "拖动框选截图   ·   空格选择整个屏幕   ·   Esc 取消",
-                    "Drag to select   ·   Space selects this display   ·   Esc cancels",
+                    "拖动框选   ·   O 屏幕取字   ·   空格全屏   ·   R 上次选区   ·   Esc 取消",
+                    "Drag to select   ·   O text   ·   Space for display   ·   R last area   ·   Esc cancels",
                 )
             } else {
                 l(
@@ -247,6 +359,13 @@ impl Editor {
                 "Edit image   ·   ⌘S overwrites   ·   ⇧⌘S saves a copy   ·   Esc cancels",
             )
         };
+        // Previously captured areas stay below the current annotations and toolbar.
+        for (i, (r, _)) in self.parts.iter().enumerate() {
+            s.border(*r, 1., SUN.a(0.95), 1.3);
+            let bubble = rect(r.x + 5., r.top() - 28., 23., 23.).inside(b);
+            s.oval(bubble, SUN, 0.);
+            s.center(bubble, (i + 1).to_string(), 12., 0.5, NAVY);
+        }
         if let Some(sel) = self.selection {
             if shot {
                 for r in [
@@ -292,6 +411,7 @@ impl Editor {
                 self.area,
                 self.draft.is_none(),
                 self.draft.as_ref().and_then(|d| d.index),
+                &self.bitmap,
             );
             s.pop();
             if let Some(draft) = &self.draft {
@@ -410,6 +530,16 @@ impl Editor {
             tools.push((Cmd::Tool(i), ICONS[i], name))
         }
         tools.extend([
+            (
+                Cmd::MoreTools,
+                extras::active_icon(self.doc.tool),
+                l("更多标注和拼图", "More annotation tools"),
+            ),
+            (
+                Cmd::ReadPicture,
+                "text.viewfinder",
+                l("在原图上选字 · O", "Select text on image · O"),
+            ),
             (Cmd::Undo, "arrow.uturn.backward", l("撤销 ⌘Z", "Undo ⌘Z")),
             (Cmd::Redo, "arrow.uturn.forward", l("重做 ⇧⌘Z", "Redo ⇧⌘Z")),
             (
@@ -445,10 +575,11 @@ impl Editor {
                     l("覆盖原图 ⌘S", "Overwrite ⌘S"),
                 ),
             ]),
+            Source::Picture(_) => return,
             Source::Float(_) => tools.push((Cmd::Finish, "checkmark", l("应用修改 ↩", "Apply ↩"))),
         }
         tools.push((Cmd::Close, "xmark", l("取消 Esc", "Cancel Esc")));
-        let w = (b.w - 18.).min(600.);
+        let w = (b.w - 18.).min(652.);
         let y = if !self.shot() {
             24.
         } else if sel.y >= 117. {
@@ -482,13 +613,14 @@ impl Editor {
                 second.x + 6. + cell * (i - 6) as f64
             };
             let r = rect(x, first.y + 4., cell, 38.);
-            if i == 9 {
+            if i == 11 {
                 s.line(&[pt(x, r.y + 9.), pt(x, r.top() - 9.)], WHITE.a(0.34), 0.75);
             }
-            let selected = matches!(cmd,Cmd::Tool(n) if self.doc.tool==TOOLS[n]);
+            let selected = matches!(cmd,Cmd::Tool(n) if self.doc.tool==TOOLS[n])
+                || cmd == Cmd::MoreTools && (self.extras || TOOLS[6..].contains(&self.doc.tool));
             let active = self.hover.as_ref().is_some_and(|(c, _)| c == &cmd);
             let enabled = match cmd {
-                Cmd::Undo => self.doc.can_undo(),
+                Cmd::Undo => self.doc.can_undo() || !self.parts.is_empty(),
                 Cmd::Redo => self.doc.can_redo(),
                 Cmd::Delete => self.doc.selected.is_some(),
                 _ => true,
@@ -522,6 +654,9 @@ impl Editor {
                 );
             }
             s.hit(r, if enabled { cmd } else { Cmd::Noop }, name);
+        }
+        if self.extras {
+            self.extra_tools(s, bar, b, p, t)
         }
         let step = (bar.w - 48. - 2. * gap) / 15.;
         let cy = bar.y + 22.5;
@@ -573,25 +708,29 @@ impl Editor {
 
 impl App {
     pub fn begin_shot(&mut self) -> Result<()> {
-        if self.capturing || self.prefs.isolated {
+        if self.capturing {
             return Ok(());
         }
         if self.settings.recording.is_some() {
             self.record(None);
         }
         self.focus.cancel();
-        self.history.win.hide();
-        self.hide_shelf();
-        self.settings.win.hide();
+        // Keep every panel in the frame. The editor is ordered above them
+        // only after all of the requested displays have been frozen.
+        self.shelf.pause_for_capture();
         self.close_editors();
         self.capturing = true;
         self.board.cancel_pending();
+        if self.prefs.isolated {
+            // Diagnostics supply synthetic frames, never a real user display.
+            return Ok(());
+        }
         self.after(100, |a| {
             if !a.capturing || !a.editors.is_empty() || a.capture.is_some() { return; }
-            match capture::Capture::begin() {
+            match capture::Capture::begin(a.reading.screen_request) {
                 Ok(c) => a.capture = Some(c),
                 Err(e) => {
-                    a.capturing = false;
+                    a.close_editors();
                     if objc2_core_graphics::CGPreflightScreenCaptureAccess() {
                         a.error(e);
                     } else {
@@ -621,15 +760,33 @@ impl App {
         if sessions.is_empty() {
             return Err("No screenshot frames".into());
         }
+        let direct = std::mem::take(&mut self.reading.screen_request);
+        let mouse = rp(NSEvent::mouseLocation());
+        self.capturing = true;
+        if direct {
+            // Cover only the display with the pointer. Keep the previously
+            // active app frontmost, and do not display screenshot controls.
+            let index = sessions
+                .iter()
+                .position(|(_, e)| e.win.frame().contains(mouse))
+                .unwrap_or(0);
+            let (n, editor) = sessions.swap_remove(index);
+            self.editors.insert(n, editor);
+            if let Err(err) = self.start_scan(n, true) {
+                self.close_editors();
+                return Err(err);
+            }
+            return Ok(());
+        }
         if !self.prefs.isolated {
             ui::activate()
         }
-        self.capturing = true;
-        let mouse = rp(NSEvent::mouseLocation());
         for (n, editor) in sessions {
             editor.render(&self.prefs);
             if !self.prefs.isolated {
-                editor.win.show(editor.win.frame().contains(mouse))
+                editor
+                    .win
+                    .show(editor.selection.is_some() || editor.win.frame().contains(mouse))
             }
             self.editors.insert(n, editor);
         }
@@ -653,7 +810,13 @@ impl App {
         Ok(())
     }
     pub fn close_editors(&mut self) {
+        if self.capturing {
+            self.shelf.defer_auto_hide();
+        }
         self.capturing = false;
+        self.reading.screen_request = false;
+        self.cancel_selection_ocr();
+        self.close_reader();
         self.capture = None;
         for (_, e) in self.editors.drain() {
             if let Source::Float(key) = e.source
@@ -671,18 +834,20 @@ impl App {
                 Ok(Some(frames)) => {
                     self.capture = None;
                     if let Err(e) = self.frozen(frames) {
-                        self.capturing = false;
+                        self.close_editors();
                         self.error(e)
                     }
                 }
                 Err(e) => {
-                    self.capture = None;
-                    self.capturing = false;
+                    self.close_editors();
                     self.error(e)
                 }
             }
         }
         for e in self.editors.values_mut() {
+            if e.scan.is_some() {
+                continue;
+            }
             let mouse = e.win.local();
             let hit = e.win.view.hit(mouse);
             if hit.as_ref() != e.hover.as_ref().map(|(c, _)| c) {
@@ -703,6 +868,10 @@ impl App {
         let Some(e) = self.editors.get_mut(&n) else {
             return Ok(());
         };
+        if e.scan.is_some() {
+            let command = e.scan_key(b);
+            return self.scan_command(n, command);
+        }
         if let Some(text) = &e.draft {
             if text.composing() {
                 return Ok(());
@@ -718,6 +887,7 @@ impl App {
             return Ok(());
         }
         let c = match (b.code, b.mods) {
+            (53, _) if e.extras => Cmd::MoreTools,
             (53, _) | (13, CMD) => Cmd::Close,
             (36 | 76, _) | (8, CMD) => Cmd::Finish,
             (1, CMD) => Cmd::Save,
@@ -725,6 +895,9 @@ impl App {
             (51 | 117, _) => Cmd::Delete,
             (6, CMD) => Cmd::Undo,
             (6, m) if m == (CMD | SHIFT) => Cmd::Redo,
+            (15, 0) if e.shot() => Cmd::LastRegion,
+            (31, 0) if e.selection.is_some() || e.shot() && e.parts.is_empty() => Cmd::ReadPicture,
+            (45, 0) if e.selection.is_some() => Cmd::Tool(8),
             (49, _) if e.shot() => {
                 let id = self
                     .editors
@@ -734,6 +907,8 @@ impl App {
                     .unwrap_or(n);
                 for (key, e) in &mut self.editors {
                     e.doc = Document::default();
+                    e.parts.clear();
+                    e.extras = false;
                     e.selection = (*key == id).then_some(e.area);
                     if id == *key && !self.prefs.isolated {
                         e.win.show(true)
@@ -747,6 +922,15 @@ impl App {
         self.editor_command(n, c)
     }
     pub fn editor_input(&mut self, n: u64, k: Mouse, p: Point, event: &NSEvent) -> Result<()> {
+        if let Some((&owner, _)) = self.editors.iter().find(|(_, e)| e.scan.is_some()) {
+            if owner == n {
+                return self.scan_input(n, k, p, event);
+            }
+            if matches!(k, Mouse::Down | Mouse::Right) {
+                self.scan_command(owner, Cmd::EndText)?;
+            }
+            return Ok(());
+        }
         if matches!(k, Mouse::Move | Mouse::Scroll) {
             return Ok(());
         }
@@ -769,6 +953,8 @@ impl App {
             for (id, e) in &mut self.editors {
                 if *id != n && e.selection.is_some() {
                     e.selection = None;
+                    e.parts.clear();
+                    e.extras = false;
                     e.doc = Document::default();
                     e.render(&self.prefs)
                 }
@@ -801,12 +987,17 @@ impl App {
                     let r = e.win.view.rect(&cmd).unwrap().inset(SLIDER_MARGIN);
                     e.drag = Some(Drag::Width(r));
                     e.doc.begin_style();
-                    let w = (1. + 39. * (p.x - r.x) / r.w).round();
+                    let w = (1. + 39. * (p.x - r.x) / r.w + 1e-9).round();
                     e.doc.set_style(e.doc.color, w);
                     e.render(&self.prefs)
                 } else {
                     e.drag = Some(Drag::Button(cmd))
                 }
+                return Ok(());
+            }
+            if e.extras {
+                e.extras = false;
+                e.render(&self.prefs);
                 return Ok(());
             }
             if let Some(sel) = e.selection
@@ -833,7 +1024,7 @@ impl App {
                 }
                 if e.doc.begin(pixel, 7. * scale) {
                     e.drag = Some(Drag::Mark)
-                } else if e.shot() {
+                } else if e.shot() && e.doc.tool == Tool::Select {
                     e.drag = Some(Drag::Move(point, sel))
                 }
             } else if e.shot() {
@@ -853,6 +1044,7 @@ impl App {
                 Drag::Move(start, r) => e.selection = Some(r.shift(point - start).inside(e.area)),
                 Drag::Mark => {
                     e.doc.update(pixel);
+                    e.reflow();
                     if k == Mouse::Up {
                         e.doc.finish()
                     }
@@ -866,7 +1058,7 @@ impl App {
                     }
                 }
                 Drag::Width(r) => {
-                    let w = (1. + 39. * (p.x - r.x) / r.w).round();
+                    let w = (1. + 39. * (p.x - r.x) / r.w + 1e-9).round();
                     e.doc.set_style(e.doc.color, w);
                     if k == Mouse::Up {
                         e.doc.finish()
@@ -888,7 +1080,7 @@ impl App {
             if hide {
                 e.win.hide()
             } else if !self.prefs.isolated {
-                e.win.show(e.selection.is_some());
+                e.win.show(e.selection.is_some() || e.scan.is_some());
                 if let Some(text) = e.draft.as_ref() {
                     text.focus(&e.win);
                 }
@@ -917,18 +1109,65 @@ impl App {
         if e.busy {
             return Ok(());
         }
+        if e.scan.is_some() {
+            return self.scan_command(n, cmd);
+        }
         if e.draft.is_some() {
             e.draft_action(cmd, &self.prefs);
             return Ok(());
         }
+        if !matches!(cmd, Cmd::MoreTools | Cmd::RegionAxis) {
+            e.extras = false;
+        }
         match cmd {
+            Cmd::ReadPicture if e.selection.is_some() || e.shot() && e.parts.is_empty() => {
+                return self.start_scan(n, false);
+            }
+            Cmd::MoreTools => e.extras = !e.extras,
+            Cmd::RegionAxis => e.horizontal = !e.horizontal,
+            Cmd::AddRegion if e.shot() => {
+                if e.parts.len() >= 15 {
+                    return Err("最多拼接 16 个选区 · Up to 16 regions".into());
+                }
+                if let Some(r) = e.selection.take() {
+                    e.parts.push((r, std::mem::take(&mut e.doc)));
+                }
+            }
+            Cmd::LastRegion if e.shot() && e.parts.is_empty() => {
+                if let Some(sel) = self.last_region.and_then(|a| e.previous_area(a)) {
+                    e.selection = Some(sel);
+                    e.doc = Document::default()
+                } else {
+                    e.render(&self.prefs);
+                    return Err(self
+                        .prefs
+                        .l(
+                            "当前屏幕没有可用的上次选区，请重新框选。",
+                            "No saved area on this display. Select an area first.",
+                        )
+                        .into());
+                }
+            }
             Cmd::Tool(i) if i < TOOLS.len() => {
+                if i == 6 {
+                    e.doc.color = 6;
+                } else if i == 7 {
+                    e.doc.color = 2;
+                } else if i == 8 {
+                    e.doc.color = 0;
+                }
                 e.doc.tool = TOOLS[i];
                 e.doc.selected = None
             }
             Cmd::Swatch(i) => e.doc.set_style(i, e.doc.width),
             Cmd::Size(i) if i < WIDTHS.len() => e.doc.set_style(e.doc.color, WIDTHS[i]),
             Cmd::Delete => e.doc.delete(),
+            Cmd::Undo if !e.doc.can_undo() && !e.parts.is_empty() => {
+                if let Some((r, doc)) = e.parts.pop() {
+                    e.selection = Some(r);
+                    e.doc = doc;
+                }
+            }
             Cmd::Undo => e.doc.undo(),
             Cmd::Redo => e.doc.redo(),
             Cmd::Close => {
@@ -945,6 +1184,19 @@ impl App {
                 }
                 let source = e.source.clone();
                 let (data, origin) = e.output()?;
+                if e.shot()
+                    && e.parts.is_empty()
+                    && let Some(sel) = e.selection
+                {
+                    let frame = e.win.frame();
+                    let last = [
+                        frame.x, frame.y, frame.w, frame.h, sel.x, sel.y, sel.w, sel.h,
+                    ];
+                    self.last_region = Some(last);
+                    if !self.prefs.isolated {
+                        system::save_region(last)
+                    }
+                }
                 if let Source::Float(i) = source {
                     let f = self.floats.get_mut(&i).ok_or("Floating image was closed")?;
                     f.update(data, &self.prefs)?;

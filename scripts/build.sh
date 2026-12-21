@@ -77,9 +77,9 @@ cd "$project_dir"
 export MACOSX_DEPLOYMENT_TARGET=26.0
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$project_dir/target}"
 if [[ "$configuration" == release ]]; then
-    cargo build --release --bin pastes --locked
+    cargo build --release --bin pastes --bin pastes-finder --locked
 else
-    cargo build --bin pastes --locked
+    cargo build --bin pastes --bin pastes-finder --locked
 fi
 bin_dir="$CARGO_TARGET_DIR/$configuration"
 app_dir="$output_dir/$app_name.app"
@@ -122,14 +122,18 @@ plist="$staged_app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :NSServices:0:NSPortName $app_name" "$plist"
 /usr/libexec/PlistBuddy -c "Set :NSServices:1:NSMenuItem:default Copy to $app_name Clipboard" "$plist"
 /usr/libexec/PlistBuddy -c "Set :NSServices:1:NSPortName $app_name" "$plist"
+/usr/libexec/PlistBuddy -c "Set :NSServices:2:NSMenuItem:default New File in Folder with ${app_name}…" "$plist"
+/usr/libexec/PlistBuddy -c "Set :NSServices:2:NSPortName $app_name" "$plist"
 mkdir -p "$resources/zh-Hans.lproj" "$resources/en.lproj"
 cat > "$resources/en.lproj/ServicesMenu.strings" <<EOF
 "Copy to $app_name Clipboard" = "Copy to $app_name Clipboard";
 "Add to $app_name Capture Shelf" = "Add to $app_name Capture Shelf";
+"New File in Folder with ${app_name}…" = "New File in Folder with ${app_name}…";
 EOF
 cat > "$resources/zh-Hans.lproj/ServicesMenu.strings" <<EOF
 "Copy to $app_name Clipboard" = "拷贝到 $app_name 剪贴板";
 "Add to $app_name Capture Shelf" = "添加到 $app_name 图片架";
+"New File in Folder with ${app_name}…" = "在此文件夹中新建文件… · $app_name";
 EOF
 /usr/bin/plutil -lint "$resources/zh-Hans.lproj/ServicesMenu.strings" "$resources/en.lproj/ServicesMenu.strings"
 /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $app_name" "$plist"
@@ -159,6 +163,21 @@ if [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" != "$
     printf 'Application metadata did not match the selected build variant.\n' >&2
     exit 1
 fi
+
+# This sandboxed extension only passes a directory hint to the host.
+plugin="$staged_app/Contents/PlugIns/PastesFinder.appex"
+mkdir -p "$plugin/Contents/MacOS"
+cp "$bin_dir/pastes-finder" "$plugin/Contents/MacOS/pastes-finder"
+plugin_plist="$plugin/Contents/Info.plist"
+cp "$project_dir/assets/FinderInfo.plist" "$plugin_plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle_identifier.finder" "$plugin_plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $app_name" "$plugin_plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build_number" "$plugin_plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$plugin_plist"
+/usr/bin/plutil -lint "$plugin_plist" "$project_dir/assets/Finder.entitlements"
+/usr/bin/codesign --force --sign "$signing_identity" --timestamp=none \
+    --entitlements "$project_dir/assets/Finder.entitlements" "$plugin"
+/usr/bin/codesign --verify --strict "$plugin"
 
 # Sign nested executables and bundles before signing their containing app.
 while IFS= read -r -d '' executable; do

@@ -2,7 +2,9 @@
 use super::*;
 use objc2::ClassType;
 use objc2_core_graphics::{CGEvent, CGEventFlags, CGPreflightPostEventAccess};
+use pastes::formats::{self, Flavor, Packet};
 use pastes::policy;
+use std::time::Instant;
 const STRING: &str = "public.utf8-plain-text";
 const RTF: &str = "public.rtf";
 const TIFF: &str = "public.tiff";
@@ -87,12 +89,17 @@ pub struct Request {
 pub enum Prepared {
     Text(String, Option<Vec<u8>>),
     Image(&'static str, Vec<u8>),
+    Rich(Packet),
     Files(FileSelection),
 }
 impl Prepared {
     pub fn new(payload: Payload) -> Result<Self> {
         let bytes = match payload {
             Payload::Text(text, rich) => return Ok(Self::Text(text, rich)),
+            Payload::Rich(p) => {
+                p.validate()?;
+                return Ok(Self::Rich(p));
+            }
             Payload::Files(files) => {
                 files.check_available()?;
                 return Ok(Self::Files(files));
@@ -290,13 +297,12 @@ pub fn urls(files: &FileSelection) -> Vec<R<NSURL>> {
 pub enum Input {
     Ready(Payload),
     Files(Vec<PathBuf>),
-    ImagePath(PathBuf, Payload),
 }
 impl Input {
     pub fn may_be_image(&self) -> bool {
         match self {
             Self::Files(paths) => matches!(paths.as_slice(), [p] if policy::image_path(p)),
-            Self::ImagePath(..) | Self::Ready(Payload::Image(_)) => true,
+            Self::Ready(Payload::Image(_)) => true,
             _ => false,
         }
     }
@@ -315,7 +321,6 @@ impl Input {
                 }
                 Ok(Payload::Files(files))
             }
-            Self::ImagePath(p, fallback) => Ok(file_image(&p).unwrap_or(fallback)),
         }
     }
 }
@@ -327,7 +332,7 @@ fn file_image(path: &Path) -> Option<Payload> {
     decode(&bytes).ok()?;
     Some(Payload::Image(bytes))
 }
-fn read(pb: &NSPasteboard) -> Option<Option<Input>> {
+fn read(pb: &NSPasteboard, allow_partial: bool) -> Option<Option<Input>> {
     let types = pb.types()?;
     if types.iter().any(|t| policy::private(&t.to_string())) {
         return Some(None);
@@ -335,6 +340,9 @@ fn read(pb: &NSPasteboard) -> Option<Option<Input>> {
     let items = pb.pasteboardItems().unwrap_or_default();
     if marked(&items) {
         return Some(None);
+    }
+    if types.is_empty() {
+        return None;
     }
     let has = |s| types.containsObject(&ns(s));
     let file = advertises(&items, &types, FILE);
@@ -350,7 +358,24 @@ fn read(pb: &NSPasteboard) -> Option<Option<Input>> {
             return Some(None);
         }
     }
-    for t in [PNG, TIFF] {
+    let text_and_preview = has(STRING)
+        && [PNG, TIFF, "public.jpeg", "com.adobe.pdf"]
+            .iter()
+            .any(|ty| has(ty));
+    let doc = text_and_preview
+        || items.len() > 1
+        || items.iter().any(|item| {
+            item.types().iter().any(|ty| {
+                let t = ty.to_string();
+                formats::permitted(&t)
+                    && !formats::preview(&t)
+                    && !matches!(t.as_str(), STRING | "com.apple.traditional-mac-plain-text")
+            })
+        });
+    if doc {
+        return snapshot(&items, allow_partial).map(|p| p.map(|p| Input::Ready(Payload::Rich(p))));
+    }
+    for t in [PNG, TIFF, "public.jpeg"] {
         if has(t)
             && let Some(data) = pb.dataForType(&ns(t))
         {
@@ -360,41 +385,163 @@ fn read(pb: &NSPasteboard) -> Option<Option<Input>> {
     if has(PNG) || has(TIFF) {
         return None;
     }
-    let rich = pb.dataForType(&ns(RTF));
-    if has(RTF) && rich.is_none() {
-        return None;
+    let Some(value) = pb.stringForType(&ns(STRING)) else {
+        return if has(STRING) { None } else { Some(None) };
+    };
+    let text = value.to_string();
+    if text.is_empty() || text.len() > formats::MAX_TEXT {
+        return Some(None);
     }
-    let text = if let Some(s) = pb.stringForType(&ns(STRING)) {
-        s.to_string()
-    } else if !has(STRING) {
-        // Only RTF, never HTML or a document URL. No document attributes requested.
-        unsafe {
-            NSAttributedString::initWithRTF_documentAttributes(
+    // A path copied from a terminal/editor is text. Only a real file URL
+    // from Finder authorizes resolving a single local image.
+    Some(Some(Input::Ready(Payload::Text(text, None))))
+}
+pub(super) fn decoded_rtf(bytes: &[u8], flat: bool) -> Option<R<NSAttributedString>> {
+    let data = NSData::with_bytes(bytes);
+    // Native RTF(D) decoder. No HTML importer, remote resources or file URLs.
+    unsafe {
+        if flat {
+            NSAttributedString::initWithRTFD_documentAttributes(
                 NSAttributedString::alloc(),
-                rich.as_ref()?,
+                &data,
                 None,
             )
-        }?
-        .string()
-        .to_string()
-    } else {
-        return None;
-    };
-    let p = Path::new(text.trim());
-    if text.trim().is_empty() {
-        return None;
+        } else {
+            NSAttributedString::initWithRTF_documentAttributes(
+                NSAttributedString::alloc(),
+                &data,
+                None,
+            )
+        }
     }
-    let file = (p.is_absolute() && policy::image_path(p)).then(|| p.to_owned());
-    let content = Payload::Text(text, rich.map(|v| v.to_vec()));
-    Some(Some(match file {
-        Some(p) => Input::ImagePath(p, content),
-        None => Input::Ready(content),
-    }))
+}
+fn plain_item(fields: &[Flavor]) -> Option<String> {
+    let field = |t: &str| fields.iter().find(|f| f.ty == t).map(|f| f.data.as_slice());
+    for t in [
+        STRING,
+        formats::TSV,
+        "public.tab-separated-values-text",
+        "public.comma-separated-values-text",
+        "public.plain-text",
+        "public.source-code",
+        "net.daringfireball.markdown",
+        URL,
+    ] {
+        if let Some(bytes) = field(t)
+            && let Ok(s) = std::str::from_utf8(bytes)
+            && !s.is_empty()
+        {
+            return Some(s.to_owned());
+        }
+    }
+    for k in [
+        "public.utf16-external-plain-text",
+        "public.utf16-plain-text",
+    ] {
+        if let Some(raw) = field(k)
+            && let Some(value) = formats::utf16(raw)
+        {
+            return Some(value);
+        }
+    }
+    for k in [RTF, formats::RTFD] {
+        if let Some(bytes) = field(k)
+            && let Some(s) = decoded_rtf(bytes, k == formats::RTFD)
+        {
+            return Some(s.string().to_string());
+        }
+    }
+    for k in [formats::HTML, "public.xhtml"] {
+        if let Some(bytes) = field(k) {
+            return Some(formats::html_text(&String::from_utf8_lossy(bytes)));
+        }
+    }
+    None
+}
+fn snapshot(items: &NSArray<NSPasteboardItem>, allow_partial: bool) -> Option<Option<Packet>> {
+    if items.is_empty() || items.len() > formats::MAX_ITEMS || marked(items) {
+        return Some(None);
+    }
+    let mut packet = Packet {
+        text: String::new(),
+        items: Vec::new(),
+        partial: false,
+    };
+    let mut total = 0;
+    let mut all_text = true;
+    for item in items.iter() {
+        let mut fields = Vec::new();
+        for ty in item.types().iter() {
+            let name = ty.to_string();
+            if !formats::permitted(&name) {
+                continue;
+            }
+            if fields.len() >= formats::MAX_TYPES {
+                packet.partial = true;
+                break;
+            }
+            let Some(data) = item.dataForType(&ty) else {
+                if !allow_partial {
+                    return None;
+                }
+                packet.partial = true;
+                continue;
+            };
+            if data.length() > formats::MAX_FLAVOR || total + data.length() > formats::MAX_PACKET {
+                packet.partial = true;
+                continue;
+            }
+            let data = data.to_vec();
+            if name == URL && !std::str::from_utf8(&data).is_ok_and(formats::web) {
+                continue;
+            }
+            total += data.len();
+            fields.push(Flavor { ty: name, data });
+        }
+        if fields.is_empty() {
+            return Some(None);
+        } // no partial lists
+        if let Some(text) = plain_item(&fields).filter(|s| !s.is_empty()) {
+            if !packet.text.is_empty() {
+                packet.text.push('\n')
+            }
+            if text.len() + packet.text.len() > formats::MAX_TEXT {
+                return Some(None);
+            }
+            packet.text.push_str(&text);
+        } else {
+            all_text = false;
+        }
+        packet.items.push(fields);
+    }
+    // No text-only conversion may silently drop a non-text member.
+    if !all_text {
+        packet.text.clear()
+    }
+    packet.validate().ok().map(|_| Some(packet))
+}
+fn build_items(packet: &Packet) -> Result<Vec<R<NSPasteboardItem>>> {
+    packet.validate()?;
+    packet
+        .items
+        .iter()
+        .map(|fields| {
+            let item = NSPasteboardItem::new();
+            for f in fields {
+                if !item.setData_forType(&NSData::with_bytes(&f.data), &ns(&f.ty)) {
+                    return Err("Cannot restore clipboard format".into());
+                }
+            }
+            Ok(item)
+        })
+        .collect()
 }
 pub struct Board {
     pub raw: R<NSPasteboard>,
     generation: Generation,
     serial: u64,
+    delay: Option<(isize, Instant)>,
+    pub live: Option<(String, isize)>,
     isolated: bool,
 }
 impl Board {
@@ -414,6 +561,8 @@ impl Board {
             raw,
             generation,
             serial: 0,
+            delay: None,
+            live: None,
             isolated,
         }
     }
@@ -422,7 +571,15 @@ impl Board {
         if !self.generation.pending(n) {
             return None;
         }
-        let value = read(&self.raw)?;
+        let delay = *self.delay.get_or_insert_with(|| (n, Instant::now()));
+        if delay.0 != n {
+            self.delay = Some((n, Instant::now()))
+        }
+        let value = read(
+            &self.raw,
+            delay.0 == n && delay.1.elapsed().as_millis() >= 750,
+        )?;
+        self.delay = None;
         if !self.generation.acknowledge(n, self.raw.changeCount(), true) {
             return None;
         }
@@ -452,6 +609,25 @@ impl Board {
         }
         let pb = &self.raw;
         let (generation, ok) = match item? {
+            Prepared::Rich(p) => {
+                let items = build_items(&p)?;
+                let refs = items
+                    .iter()
+                    .map(|v| ProtocolObject::from_ref(&**v))
+                    .collect::<Vec<_>>();
+                let array = NSArray::from_slice(&refs);
+                if !self.current(request) {
+                    return Ok(None);
+                }
+                let n = pb.clearContents();
+                self.generation.own(n);
+                let ok = pb.writeObjects(&array);
+                let written = pb.changeCount();
+                if ok {
+                    self.generation.own(written)
+                }
+                (written, ok)
+            }
             Prepared::Text(text, rtf) => {
                 let mut types = vec![ns(STRING)];
                 let rich = rtf.as_deref().map(NSData::with_bytes);
@@ -626,7 +802,11 @@ pub fn check() -> Result<()> {
     assert!(b.poll().is_none());
     b.raw
         .setData_forType(Some(&NSData::with_bytes(&rich)), &ns(RTF));
-    assert_eq!(b.poll(), Some(Input::Ready(both.clone())));
+    let Some(Input::Ready(Payload::Rich(p))) = b.poll() else {
+        panic!("no rich capture")
+    };
+    assert_eq!(p.text, "Rich text");
+    assert_eq!(p.first(RTF), Some(rich.as_slice()));
     unsafe {
         b.raw
             .declareTypes_owner(&NSArray::from_retained_slice(&[ns(RTF)]), None)
@@ -635,7 +815,11 @@ pub fn check() -> Result<()> {
         b.raw
             .setData_forType(Some(&NSData::with_bytes(&rich)), &ns(RTF))
     );
-    assert_eq!(b.poll(), Some(Input::Ready(both)));
+    let Some(Input::Ready(Payload::Rich(p))) = b.poll() else {
+        panic!("no rtf-only capture")
+    };
+    assert_eq!(p.text, "Rich text");
+    assert_eq!(p.first(RTF), Some(rich.as_slice()));
     let png = include_bytes!("../../assets/AppIcon.iconset/icon_32x32.png").to_vec();
     let bitmap = decode(&png)?;
     let tiff = bitmap.TIFFRepresentation().unwrap().to_vec();
@@ -690,9 +874,13 @@ pub fn check() -> Result<()> {
     assert_eq!(b.poll().unwrap().resolve()?, Payload::Image(png.clone()));
     b.raw.clearContents();
     b.raw.setString_forType(&ns(&path.to_string_lossy()), &t);
-    assert_eq!(b.poll().unwrap().resolve()?, Payload::Image(png));
+    assert_eq!(
+        b.poll().unwrap().resolve()?,
+        Payload::Text(path.to_string_lossy().into_owned(), None)
+    );
     std::fs::remove_file(path)?;
     check_files(&mut b)?;
+    check_formats(&mut b)?;
     println!(
         "Named pasteboard: delayed RTF, PNG, TIFF, JPEG, Finder URLs, self writes and private markers passed"
     );
@@ -702,6 +890,96 @@ pub fn check() -> Result<()> {
     Ok(())
 }
 
+/// Compare the complete per-item data on a fresh named board after reopening SQLite.
+fn check_formats(b: &mut Board) -> Result<()> {
+    use pastes::history::History;
+    assert!(b.isolated);
+    let root = std::env::temp_dir().join(format!("Formats-{}", pastes::id()));
+    let db = root.join("test.sqlite");
+    let code = "    if ok:\n\tprint('ok')\n";
+    let cells = "\tqty\ttotal\r\nA\t2\t\r\n";
+    let html = "<table><tr><td></td><td>qty</td><td>total</td></tr><tr><td>A</td><td>2</td><td></td></tr></table>";
+    let t = |ty: &str, body: &str| Flavor::new(ty, body.as_bytes().to_vec());
+    let f = |body: &str| t(STRING, body);
+    let tab = t(formats::TSV, cells);
+    let h = t(formats::HTML, "<b>Hello</b>");
+    let rt = t(RTF, r"{\rtf1\ansi\b Hello}");
+    let png = Flavor::new(
+        PNG,
+        include_bytes!("../../assets/AppIcon.iconset/icon_32x32.png").to_vec(),
+    );
+    for (expected, items) in [
+        (code, vec![vec![f(code)]]),
+        (cells, vec![vec![f(cells), tab.clone()]]),
+        ("Hello", vec![vec![h.clone(), f("Hello")]]),
+        ("Hello", vec![vec![rt.clone(), f("Hello")]]),
+        ("Hello", vec![vec![h.clone(), rt, f("Hello")]]),
+        (
+            cells,
+            vec![vec![t(formats::HTML, html), tab, f(cells), png.clone()]],
+        ),
+        (cells, vec![vec![f(cells), png.clone()]]),
+        (
+            cells,
+            vec![vec![
+                png,
+                t("com.microsoft.excel.xls.biff8", "test-data"),
+                f(cells),
+            ]],
+        ),
+        (
+            "程序员",
+            vec![vec![Flavor::new(
+                "public.utf16-external-plain-text",
+                "\u{feff}程序员"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+            )]],
+        ),
+        ("Hello", vec![vec![h]]),
+        (
+            "First\nSecond",
+            vec![
+                vec![f("First"), t(formats::HTML, "<i>First</i>")],
+                vec![f("Second")],
+            ],
+        ),
+    ] {
+        let p = Packet {
+            text: expected.into(),
+            items,
+            partial: false,
+        };
+        let objects = build_items(&p)?;
+        let refs = objects
+            .iter()
+            .map(|i| ProtocolObject::from_ref(&**i))
+            .collect::<Vec<_>>();
+        b.raw.clearContents();
+        assert!(b.raw.writeObjects(&NSArray::from_slice(&refs)));
+        let before = snapshot(&b.raw.pasteboardItems().unwrap(), false)
+            .unwrap()
+            .unwrap();
+        let v = b.poll().expect("capture").resolve()?;
+        let key = History::open(&db)?.remember(&v, 0)?;
+        let hist = History::open(&db)?;
+        let value = hist.detail(&key)?;
+        assert_eq!(hist.list()?[0].content, expected);
+        let mut out = Board::new(true);
+        out.write(&value)?;
+        let after = snapshot(&out.raw.pasteboardItems().unwrap(), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(before, after, "format changed on replay for {expected:?}");
+        assert!(out.poll().is_none());
+    }
+    std::fs::remove_dir_all(root)?;
+    println!(
+        "11 isolated format round trips: exact bytes, item order, Office-like previews, code, rich text and TSV passed"
+    );
+    Ok(())
+}
 /// Exercise Finder-style URLs on an isolated board. All entries belong to this test.
 fn check_files(b: &mut Board) -> Result<()> {
     assert!(b.isolated);
@@ -767,10 +1045,7 @@ fn check_files(b: &mut Board) -> Result<()> {
     }
     assert!(b.raw.setString_forType(&web, &ns(URL)));
     assert!(b.raw.setString_forType(&web, &ns(STRING)));
-    assert_eq!(
-        b.poll(),
-        Some(Input::Ready(Payload::Text(web.to_string(), None)))
-    );
+    assert!(matches!(b.poll(),Some(Input::Ready(Payload::Rich(p))) if p.text==web.to_string()));
     assert!(files(&b.raw).is_empty());
     let stale = b.request();
     let prepared = Prepared::new(payload.clone());

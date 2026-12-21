@@ -274,6 +274,7 @@ impl App {
                         ("", Cmd::Noop),
                         (prefs.l("编辑…", "Edit…"), Cmd::EditFloat),
                         (prefs.l("复制图片", "Copy image"), Cmd::CopyFloat),
+                        (prefs.l("提取图片文字…", "Extract text…"), Cmd::ReadPicture),
                     ],
                     Some(cursor),
                 );
@@ -290,6 +291,11 @@ impl App {
             return Ok(());
         }
         match cmd {
+            Cmd::ReadPicture => {
+                let data = f.data.clone();
+                let placement = f.win.frame().inset(12.);
+                self.select_picture(data, Some(placement))?
+            }
             Cmd::CopyFloat => {
                 self.board.write(&Payload::Image(f.data.clone()))?;
             }

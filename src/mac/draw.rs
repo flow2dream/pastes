@@ -103,6 +103,7 @@ pub enum Paint {
     Annotation(Rect, String, f64, Color),
     Icon(Rect, &'static str, Color),
     Image(Rect, R<NSImage>, f64),
+    Pixelated(Rect, R<NSImage>),
     Clip(Rect, f64),
     Shadow(Color, f64, f64),
     Rotate(Point, f64),
@@ -227,6 +228,24 @@ pub fn text_width(text: &str, size: f64, weight: f64) -> f64 {
     unsafe {
         let attrs = NSDictionary::from_slices(&[NSFontAttributeName], &[&*font as &AnyObject]);
         ns(text).sizeWithAttributes(Some(&attrs)).width.ceil()
+    }
+}
+const MULTILINE: NSStringDrawingOptions =
+    NSStringDrawingOptions::UsesLineFragmentOrigin.union(NSStringDrawingOptions::UsesFontLeading);
+pub(super) fn label_extent(value: &str, size: f64, width: f64) -> Point {
+    let font = NSFont::systemFontOfSize_weight(size, 0.23);
+    unsafe {
+        let attrs = NSDictionary::from_slices(&[NSFontAttributeName], &[&*font as &AnyObject]);
+        let b = ns(value).boundingRectWithSize_options_attributes_context(
+            NSSize::new((width - 3.).max(1.), 1_000_000.),
+            MULTILINE,
+            Some(&attrs),
+            None,
+        );
+        pt(
+            (b.size.width.ceil() + 4.).min(width),
+            (b.size.height.ceil() + 1.).max(size / 0.74),
+        )
     }
 }
 fn label(r: Rect, s: &str, size: f64, weight: f64, color: Color, a: Align, interface: bool) {
@@ -431,13 +450,37 @@ impl Paint {
             }
             Self::Label(r, s, z, w, c, a) => label(*r, s, *z, *w, *c, *a, interface),
             Self::Annotation(r, text, size, color) => {
-                label(*r, text, *size, 0.23, *color, Align::Left, false)
+                let font = NSFont::systemFontOfSize_weight(*size, 0.23);
+                let c = color.native();
+                save();
+                path(*r, 0.).addClip();
+                unsafe {
+                    let attrs = NSDictionary::from_slices(
+                        &[NSFontAttributeName, NSForegroundColorAttributeName],
+                        &[&*font as &AnyObject, &*c as &AnyObject],
+                    );
+                    ns(text).drawWithRect_options_attributes_context(
+                        nr(*r),
+                        MULTILINE,
+                        Some(&attrs),
+                        None,
+                    );
+                }
+                restore();
             }
             Self::Icon(r, name, c) => {
                 if let Some(i) = symbol(name, *c) {
                     let s = i.size();
                     i.drawInRect(nr(r.fit(pt(s.width, s.height), true)));
                 }
+            }
+            Self::Pixelated(r, im) => {
+                save();
+                if let Some(ctx) = NSGraphicsContext::currentContext() {
+                    ctx.setImageInterpolation(NSImageInterpolation::None)
+                }
+                im.drawInRect(nr(*r));
+                restore();
             }
             Self::Image(r, im, rad) => {
                 save();

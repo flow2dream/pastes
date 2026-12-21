@@ -172,11 +172,11 @@ fn stalled_activation_or_a_late_run_loop_cannot_trigger_a_delayed_paste() {
 fn modifier_labels_and_function_keys() {
     assert_eq!(
         Binding::defaults(false).map(Binding::label),
-        ["⌘⇧V", "⌥⌃T", "⌥⌃S"]
+        ["⌘⇧V", "⌥⌃T", "⌥⌃S", "⌥⌃O"]
     );
     assert_eq!(
         Binding::defaults(true).map(Binding::label),
-        ["⌘⌥⇧V", "⌥⌃⇧T", "⌥⌃⇧S"]
+        ["⌘⌥⇧V", "⌥⌃⇧T", "⌥⌃⇧S", "⌥⌃⇧O"]
     );
     for (code, name) in [
         (36, "↩"),
@@ -203,6 +203,28 @@ fn modifier_labels_and_function_keys() {
                 .validate(&Binding::defaults(false), 0)
                 .is_ok()
         )
+    }
+}
+#[test]
+fn remaining_shortcuts_keep_their_saved_keys_and_release_the_desktop_binding() {
+    assert_eq!(
+        PREFIX,
+        [
+            "hotkey",
+            "captureShortcut",
+            "nativeScreenshotShortcut",
+            "selectScreenText"
+        ]
+    );
+    for dev in [false, true] {
+        let keys = Binding::defaults(dev);
+        let old = Binding {
+            code: 45,
+            mods: CTRL | ALT | CMD | if dev { SHIFT } else { 0 },
+        };
+        assert!(!keys.contains(&old));
+        assert!(old.validate(&keys, 0).is_ok());
+        assert_eq!(keys[3].code, 31);
     }
 }
 #[test]

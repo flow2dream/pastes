@@ -1,4 +1,5 @@
-//! ScreenCaptureKit. Capture every display before ordering any selection window.
+//! ScreenCaptureKit freezes the pointer display for text selection or every
+//! display for the capture editor before ordering any selection window.
 //! Only a confirmed crop can leave memory. Framework callbacks return immutable
 //! images through a channel without borrowing UI state or blocking the main loop.
 use super::*;
@@ -29,14 +30,19 @@ pub struct Capture {
     frames: Vec<Frame>,
 }
 impl Capture {
-    pub fn begin() -> Result<Self> {
+    pub fn begin(pointer_display_only: bool) -> Result<Self> {
         if !CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess() {
             return Err(
                 "请在系统设置中允许屏幕录制。 Allow screen recording in System Settings.".into(),
             );
         }
         let mut displays = vec![];
-        for s in ui::screens() {
+        let screens = if pointer_display_only {
+            vec![ui::active_screen()]
+        } else {
+            ui::screens()
+        };
+        for s in screens {
             let display = s
                 .deviceDescription()
                 .objectForKey(&ns("NSScreenNumber"))

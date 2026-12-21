@@ -1,15 +1,15 @@
-//! A native, single-line field in the editor's own view hierarchy. Its field
-//! editor receives keyboard and input-method events without a modal run loop.
+//! Multiline text, system input method and explicit accept/cancel within the canvas.
 use super::*;
 
 pub(super) const FONT_RATIO: f64 = 0.74;
-const CARD_H: f64 = 144.;
+const CARD_H: f64 = 172.;
 const MIN_SIZE: f64 = 8.;
 const MAX_SIZE: f64 = 96.;
 
 pub(super) struct Draft {
     pub(super) index: Option<usize>,
-    field: R<NSTextField>,
+    pub(super) memo: memo::Memo,
+    wrap: Option<f64>,
     anchor: Point,
     size: f64,
     color: usize,
@@ -18,46 +18,46 @@ pub(super) struct Draft {
 }
 impl Draft {
     pub(super) fn focus(&self, win: &Window) {
-        if self.field.currentEditor().is_none() {
-            win.panel.makeFirstResponder(Some(&self.field));
-            // NSTextField owns the field editor only while it has focus.
-            unsafe { self.field.selectText(None) };
-        }
+        win.panel.makeFirstResponder(Some(&self.memo.field));
     }
     fn value(&self) -> String {
-        let value = self
+        self.memo
             .field
-            .currentEditor()
-            .map_or_else(|| self.field.stringValue(), |e| e.string());
-        value
+            .string()
             .to_string()
-            .replace("\r\n", " ")
-            .replace(['\r', '\n', '\t'], " ")
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
     }
     pub(super) fn composing(&self) -> bool {
-        self.field.currentEditor().is_some_and(|e| {
-            e.downcast_ref::<NSTextView>()
-                .is_some_and(|t| t.hasMarkedText())
-        })
+        self.memo.field.hasMarkedText()
     }
-    // Measure in points using exactly the preview font. Leave space for glyph
-    // overhang and move a label near the right/top edge back into the selection.
     fn bounds(&self, value: &str, selection: Rect) -> Rect {
-        let width = draw::text_width(value, self.size, 0.23) + 4.;
-        let height = self.size / FONT_RATIO;
-        let scale = (selection.w / width).min(selection.h / height).min(1.);
-        rect(self.anchor.x, self.anchor.y, width * scale, height * scale).inside(selection)
+        let w = self.wrap.unwrap_or(selection.w.min(540.)).min(selection.w);
+        let size = draw::label_extent(value, self.size, w);
+        let width = self.wrap.map_or(size.x, |_| w);
+        rect(
+            self.anchor.x,
+            self.anchor.y + (self.size / FONT_RATIO) - size.y,
+            width,
+            size.y,
+        )
+        .inside(selection)
     }
     fn place(&mut self, selection: Rect, screen: Rect) {
-        let height = (self.size / FONT_RATIO).min(selection.h);
-        let preview = rect(self.anchor.x, self.anchor.y, 0., height).inside(selection);
+        let value = self.value();
+        let preview = self.bounds(&value, selection);
         self.card = text_card(preview, screen);
-        let input = self.input();
-        self.field
-            .setFrame(nr(rect(input.x + 12., input.y + 8., input.w - 24., 24.)));
+        let content = self.input().inset(5.);
+        self.memo.field.setMinSize(NSSize::new(0., content.h));
+        self.memo.scroll.setFrame(nr(content));
     }
     fn input(&self) -> Rect {
-        rect(self.card.x + 13., self.card.y + 52., self.card.w - 26., 40.)
+        rect(
+            self.card.x + 13.,
+            self.card.y + 52.,
+            self.card.w - 26.,
+            self.card.h - 104.,
+        )
     }
 }
 
@@ -67,12 +67,21 @@ fn text_card(preview: Rect, screen: Rect) -> Rect {
     // Put the field on the roomier side if neither side can fit the full gap.
     let below = preview.y - safe.y;
     let above = safe.top() - preview.top();
-    let bottom = if below >= CARD_H + 16. || (above < CARD_H + 16. && below >= above) {
-        preview.y - CARD_H - 16.
+    let height = (below.max(above) - 8.).clamp(144., CARD_H);
+    let bottom = if below >= height + 16. || (above < height + 16. && below >= above) {
+        preview.y - height - 16.
     } else {
         preview.top() + 16.
     };
-    rect(preview.x - 24., bottom, width, CARD_H).inside(safe)
+    let mut card = rect(preview.x - 24., bottom, width, height).inside(safe);
+    if card.clip(preview).h > 0. {
+        if preview.right() + width + 12. <= safe.right() {
+            card.x = preview.right() + 12.
+        } else if preview.x - width - 12. >= safe.x {
+            card.x = preview.x - width - 12.
+        }
+    }
+    card
 }
 impl Editor {
     pub(super) fn begin_text(&mut self, point: Point, index: Option<usize>, p: &Prefs) {
@@ -82,36 +91,28 @@ impl Editor {
         self.doc.finish();
         let old = index.map(|i| &self.doc.marks[i]);
         let anchor = old.map_or(point, |m| self.pixels.map(m.bounds().origin(), self.area));
-        let size = old.map_or(24., |m| {
-            self.pixels.map_rect(m.bounds(), self.area).h * FONT_RATIO
-        });
+        let size = old.map_or(24., |m| m.font_size * self.area.w / self.pixels.w);
         let Some(selection) = self.selection else {
             return;
         };
-        let field = NSTextField::initWithFrame(NSTextField::alloc(mt()), NSRect::ZERO);
-        field.setEditable(true);
-        field.setSelectable(true);
-        field.setBezeled(false);
-        field.setBordered(false);
-        field.setFocusRingType(NSFocusRingType::None);
-        field.setDrawsBackground(false);
-        field.setUsesSingleLineMode(true);
-        if let Some(cell) = field.cell() {
-            cell.setScrollable(true);
-        }
-        field.setFont(Some(&NSFont::systemFontOfSize_weight(17., 0.12)));
-        // Keep the field and its insertion point legible on the white inset.
-        field.setAppearance(
-            NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua }).as_deref(),
+        let memo = memo::Memo::new(
+            rect(0., 0., 392., CARD_H - 116.),
+            16.,
+            p.l("标注文字", "Annotation text"),
         );
-        field.setTextColor(Some(&NAVY.native()));
-        field.setPlaceholderString(Some(&ns(p.l("在这里输入文字…", "Type your text here…"))));
-        field.setAccessibilityLabel(Some(&ns(p.l("标注文字", "Annotation text"))));
-        if let Some(mark) = old {
-            field.setStringValue(&ns(&mark.text));
+        if let Some(m) = old {
+            memo.field.setString(&ns(&m.text))
         }
+        let wrap = old.map(|m| self.pixels.map_rect(m.bounds(), self.area).w);
+        let anchor = old
+            .map(|m| {
+                let r = self.pixels.map_rect(m.bounds(), self.area);
+                pt(r.x, r.top() - size / FONT_RATIO)
+            })
+            .unwrap_or(anchor);
         let mut text = Draft {
-            field,
+            memo,
+            wrap,
             index,
             anchor,
             size,
@@ -120,12 +121,10 @@ impl Editor {
             level: self.win.panel.level(),
         };
         text.place(selection, self.win.bounds());
-        // The canvas outlives its subviews and the delegate property is weak.
-        unsafe {
-            text.field
-                .setDelegate(Some(ProtocolObject::from_ref(&*self.win.view)))
-        };
-        self.win.view.addSubview(&text.field);
+        text.memo
+            .field
+            .setDelegate(Some(ProtocolObject::from_ref(&*self.win.view)));
+        self.win.view.addSubview(&text.memo.scroll);
         // Allow the system input method's candidate window above the capture
         // overlay. Restore the exact original level on either exit path.
         self.win.panel.setLevel(NSStatusWindowLevel + 2);
@@ -133,6 +132,9 @@ impl Editor {
             self.win.panel.makeKeyWindow();
         }
         text.focus(&self.win);
+        if old.is_some() {
+            unsafe { text.memo.field.selectAll(None) }
+        }
         self.draft = Some(text);
         self.render(p);
     }
@@ -143,9 +145,7 @@ impl Editor {
         let value = text.value();
         // Stop notifications before ending first-responder ownership. The value
         // has already been read directly from the live editor, including paste.
-        unsafe { text.field.setDelegate(None) };
-        text.field.abortEditing();
-        text.field.removeFromSuperview();
+        text.memo.remove();
         self.win.panel.setLevel(text.level);
         self.win.panel.makeFirstResponder(Some(&self.win.view));
         self.hover = None;
@@ -156,7 +156,13 @@ impl Editor {
             && let Some(sel) = self.selection
         {
             let pixels = self.text_bounds(&text, &value, sel);
-            self.doc.commit_text(text.index, pixels, value, text.color);
+            self.doc.commit_label(
+                text.index,
+                pixels,
+                value,
+                text.color,
+                text.size * self.pixels.w / self.area.w,
+            );
         }
         self.doc.tool = Tool::Select;
     }
@@ -166,7 +172,7 @@ impl Editor {
         if let Some(i) = text.index
             && let Some(m) = self.doc.marks.get(i)
             && m.text == value
-            && self.pixels.map_rect(m.bounds(), self.area).h * FONT_RATIO == text.size
+            && (m.font_size * self.area.w / self.pixels.w - text.size).abs() < 0.00001
         {
             return m.bounds();
         }
@@ -197,7 +203,11 @@ impl Editor {
         match cmd {
             Cmd::TextAccept => self.end_text(true),
             Cmd::TextCancel | Cmd::Close => self.end_text(false),
-            Cmd::TextChanged => (),
+            Cmd::TextChanged => {
+                if let Some(sel) = self.selection {
+                    text.place(sel, self.win.bounds())
+                }
+            }
             Cmd::Swatch(i) if i < COLORS.len() => {
                 text.color = i;
                 text.focus(&self.win);
@@ -229,12 +239,8 @@ impl Editor {
         let tint = Color(COLORS[text.color], 1.);
         if !value.trim().is_empty() {
             s.clip(selection, 0.);
-            s.ops.push(draw::Paint::Annotation(
-                bounds,
-                value,
-                (bounds.h * FONT_RATIO).max(2.),
-                tint,
-            ));
+            s.ops
+                .push(draw::Paint::Annotation(bounds, value, text.size, tint));
             s.pop();
         }
         // A two-tone outline remains visible on both dark and white pictures.
@@ -252,14 +258,14 @@ impl Editor {
         let top = card.top() - 26.;
         s.duck(rect(card.x + 13., top - 15., 35., 30.), Duck::Head);
         let title = if text.index.is_some() {
-            p.l("编辑文字", "Edit text")
+            p.l("编辑文字  ·  ⇧↩ 换行", "Edit  ·  ⇧↩ New line")
         } else {
-            p.l("添加文字", "Add text")
+            p.l("添加文字  ·  ⇧↩ 换行", "Text  ·  ⇧↩ New line")
         };
         s.text(
             rect(card.x + 55., top - 15., card.w - 231., 30.),
             title,
-            15.,
+            13.,
             0.35,
             WHITE,
         );
@@ -329,7 +335,7 @@ mod tests {
                         let preview = rect(x, y, 64., size / FONT_RATIO).inside(screen);
                         let card = text_card(preview, screen);
                         assert_eq!(card.w, 430.);
-                        assert_eq!(card.h, CARD_H);
+                        assert!((144.0..=CARD_H).contains(&card.h));
                         assert!(
                             card.x >= 9.
                                 && card.right() <= w - 9.

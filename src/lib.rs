@@ -1,11 +1,18 @@
 //! Shared rules and persistence. No AppKit objects enter this crate.
 pub mod annotation;
 pub mod files;
+#[cfg(target_os = "macos")]
+pub mod finder_switch;
+pub mod formats;
 pub mod geometry;
 pub mod history;
 pub mod library;
+pub mod newfile;
 pub mod policy;
+pub mod recognition;
+pub mod selection;
 pub mod storage;
+pub mod text_selection;
 pub mod watcher;
 use std::os::unix::fs::OpenOptionsExt;
 use std::{

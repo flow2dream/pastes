@@ -32,14 +32,30 @@ pub struct Settings {
     pub maximum: f64,
     pub recording: Option<usize>,
     pub access: access::Status,
+    pub limit: R<NSTextField>,
+    pub language: R<NSPopUpButton>,
+    pub shelf_limit: R<NSTextField>,
+    pub shelf_mode: R<NSPopUpButton>,
+    pub images: R<NSPopUpButton>,
+    pub saving_limit: Option<i64>,
+    pub saving_shelf: Option<(bool, usize)>,
+    pub removed: usize,
 }
 const GAP: f64 = 10.;
-const HEIGHT: f64 = 68.;
+const HEIGHT: f64 = 90.;
 const EDGE: f64 = 16.;
 const NAV_BOTTOM: f64 = 108.;
 const TOP: f64 = NAV_BOTTOM + 9.;
 const BOTTOM: f64 = 16.;
 const GROUP: f64 = 34.;
+#[derive(Default)]
+struct Controls {
+    limit: Option<Rect>,
+    language: Option<Rect>,
+    shelf_limit: Option<Rect>,
+    shelf_mode: Option<Rect>,
+    images: Option<Rect>,
+}
 struct Layout<'a> {
     s: &'a mut Scene,
     palette: Palette,
@@ -48,6 +64,9 @@ struct Layout<'a> {
     top: f64,
     p: &'a Prefs,
     grants: access::Status,
+    controls: Controls,
+    editing: bool,
+    removed: usize,
 }
 impl Layout<'_> {
     fn take(&mut self, height: f64) -> Rect {
@@ -83,7 +102,7 @@ impl Layout<'_> {
         r
     }
     fn link(&mut self, bar: Rect, cmd: Cmd, icon: &'static str, title: &str, help: &str) {
-        let width = (draw::text_width(title, 12.5, 0.24) + 38.).min(bar.w - 115.);
+        let width = (draw::text_width(title, 12.5, 0.24) + 38.).min(bar.w - 106.);
         let r = rect(bar.right() - width, bar.center().y - 15., width, 30.);
         if r.clip(self.list).h <= 0. {
             return;
@@ -121,60 +140,81 @@ impl Layout<'_> {
         let allowed = match cmd {
             Cmd::AutoPaste => self.grants.paste,
             Cmd::CapturePermission => self.grants.capture,
+            Cmd::FinderSettings => self.grants.finder.enabled(),
             _ => false,
         };
-        let hover = self.hover(r);
-        t.button(self.s, r, hover);
-        t.symbol(self.s, rect(r.x + 12., r.y + 14., 40., 40.), icon, color);
-        let w = r.w - 100.;
-        self.s
-            .text(rect(r.x + 63., r.y + 32., w, 22.), title, 14.5, 0.29, t.ink);
-        self.s.text(
-            rect(r.x + 63., r.y + 13., w, 20.),
-            detail,
-            13.,
-            0.22,
-            t.secondary,
+        t.button(self.s, r, self.hover(r));
+        let mid = r.center().x;
+        t.symbol(
+            self.s,
+            rect(mid - 16., r.top() - 40., 32., 32.),
+            icon,
+            color,
         );
-        let mark = rect(r.right() - 32., r.center().y - 8., 16., 16.);
-        if allowed {
-            t.symbol(self.s, mark.inset(-3.), "checkmark", draw::TEAL);
+        self.s.center(
+            rect(r.x + 3., r.y + 25., r.w - 6., 22.),
+            title,
+            13.5,
+            0.32,
+            t.ink,
+        );
+        let status = if allowed { t.mint } else { t.accent };
+        let width = (draw::text_width(detail, 12., 0.21) + 2.).min(r.w - 26.);
+        let x = mid - (width + 14.) * 0.5;
+        let (text_x, icon_x, glyph) = if allowed {
+            (x + 15., x, "checkmark")
         } else {
-            self.s.icon(mark.inset(2.), "chevron.right", t.secondary);
-        }
+            (x, x + width + 2., "chevron.right")
+        };
+        self.s.center(
+            rect(text_x, r.y + 6., width, 19.),
+            detail,
+            12.,
+            0.21,
+            status,
+        );
+        self.s
+            .icon(rect(icon_x, r.y + 9.5, 12., 12.), glyph, status);
         let help = match cmd {
+            Cmd::AutoPaste if self.grants.paste_pending => self.p.l(
+                "辅助功能已开启，自动粘贴和新建后自动改名仍在等待生效。请按系统提示重新打开应用。",
+                "Accessibility is on. Auto-paste and automatic renaming are pending. Reopen the app if prompted.",
+            ),
             Cmd::AutoPaste => self.p.l(
-                "辅助功能 · 单击记录粘贴到光标处",
-                "Accessibility · Click a record to paste at the cursor",
+                "辅助功能 · 单击记录粘贴到光标处，也用于新建文件后自动进入访达重命名",
+                "Accessibility · Paste at the cursor and start renaming new files in Finder",
             ),
             Cmd::CapturePermission => self.p.l(
-                "录屏与系统录音 · 授权后重新打开应用",
-                "Screen recording · Reopen the app after granting access",
+                "录屏与系统录音 · 授权后按系统提示重新打开应用",
+                "Screen recording · Reopen if prompted by macOS",
+            ),
+            Cmd::FinderSettings => self.p.l(
+                "在系统设置中管理访达右键菜单",
+                "Manage the Finder extension in System Settings",
             ),
             _ => "",
         };
-        let mut label = format!("{title} · {detail}");
-        if !help.is_empty() {
-            label.push_str(" · ");
-            label.push_str(help);
-        }
-        self.hit(r, cmd, label);
+        self.hit(
+            r,
+            cmd,
+            format!("{title} · {detail} · {help} · {}", self.p.display_name()),
+        );
     }
     fn general(&mut self, login: (bool, bool)) {
         use Accessory::*;
         let p = self.p;
         let bar = self.heading(p.l("系统权限", "Permissions"));
         let reveal = p.l("在访达中显示", "Show in Finder");
-        let name = format!("{}.app", p.display_name());
+        let name = p.display_name();
         self.link(
             bar,
             Cmd::RevealApp,
             "folder",
             &format!("{name} · {reveal}"),
-            &format!("{reveal} · {name}"),
+            &format!("{reveal} · {name}.app"),
         );
         let access = self.take(HEIGHT);
-        let w = (access.w - GAP) * 0.5;
+        let w = (access.w - 2. * GAP) / 3.;
         let state = |allowed| {
             if allowed {
                 p.l("已允许", "Allowed")
@@ -182,64 +222,60 @@ impl Layout<'_> {
                 p.l("请求授权", "Allow…")
             }
         };
-        self.control(
-            rect(access.x, access.y, w, HEIGHT),
-            Cmd::AutoPaste,
-            "doc.on.clipboard",
-            p.l("自动粘贴", "Auto-paste"),
-            state(self.grants.paste),
-            BLUE,
-        );
-        self.control(
-            rect(access.right() - w, access.y, w, HEIGHT),
-            Cmd::CapturePermission,
-            "display",
-            p.l("截图权限", "Screen capture"),
-            state(self.grants.capture),
-            draw::INDIGO,
-        );
-        let shot = self.take(54.);
-        if shot.clip(self.list).h > 0. {
-            let title = p.l("框选截图", "Take a screenshot");
-            self.s.primary_button(shot, self.hover(shot));
-            self.s
-                .medallion(rect(shot.x + 11., shot.y + 10., 34., 34.), "camera.fill");
-            self.s.text(
-                rect(shot.x + 57., shot.y, shot.w - 223., shot.h),
-                title,
-                15.,
-                0.35,
-                WHITE,
+        for (i, (cmd, icon, label, detail, tint)) in [
+            (
+                Cmd::AutoPaste,
+                "doc.on.clipboard",
+                p.l("自动粘贴", "Auto-paste"),
+                if self.grants.paste_pending {
+                    p.l("等待生效", "Pending")
+                } else {
+                    state(self.grants.paste)
+                },
+                BLUE,
+            ),
+            (
+                Cmd::CapturePermission,
+                "display",
+                p.l("截图权限", "Screen capture"),
+                state(self.grants.capture),
+                draw::INDIGO,
+            ),
+            (
+                Cmd::FinderSettings,
+                "puzzlepiece.extension",
+                p.l("访达扩展", "Finder extension"),
+                match self.grants.finder {
+                    create::FinderState::Running => p.l("运行中", "Running"),
+                    create::FinderState::Enabled => p.l("已启用", "Enabled"),
+                    create::FinderState::Disabled => p.l("未启用", "Disabled"),
+                    create::FinderState::Unknown => p.l("查看设置", "Check settings"),
+                },
+                draw::TEAL,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            self.control(
+                rect(access.x + i as f64 * (w + GAP), access.y, w, HEIGHT),
+                cmd,
+                icon,
+                label,
+                detail,
+                tint,
             );
-            let key = p.bindings[2].label();
-            self.s.right(
-                rect(shot.right() - 159., shot.y, 116., shot.h),
-                &key,
-                14.,
-                0.27,
-                WHITE,
-            );
-            self.s.icon(
-                rect(shot.right() - 30., shot.y + 20., 14., 14.),
-                "arrow.up.right",
-                WHITE,
-            );
-            self.hit(shot, Cmd::Shot, format!("{title} · {key}"));
         }
         self.heading(p.l("偏好设置", "Preferences"));
-        let prefs = self.group(3, 58.);
-        let limit = if p.history == 0 {
-            p.l("不限", "Unlimited").to_owned()
-        } else {
-            format!("{} {}", p.history, p.l("条", "items"))
-        };
+        let prefs = self.group(5, 47.);
+        let limit = p.history.to_string();
         self.row(
             prefs,
             0,
             "clock.arrow.circlepath",
             p.l("历史记录上限", "History limit"),
             Cmd::SetHistory,
-            Value(&limit),
+            History(&limit),
         );
         self.row(
             prefs,
@@ -247,7 +283,7 @@ impl Layout<'_> {
             "globe",
             p.l("语言", "Language"),
             Cmd::Language,
-            Value(p.l("简体中文", "English")),
+            Popup(p.language.name()),
         );
         self.row(
             prefs,
@@ -260,6 +296,22 @@ impl Layout<'_> {
             },
             Cmd::Login,
             Switch(login.0 || login.1),
+        );
+        self.row(
+            prefs,
+            3,
+            "text.viewfinder",
+            p.l("搜索历史图片中的文字", "Search text in history images"),
+            Cmd::IndexText,
+            Switch(p.index_text),
+        );
+        self.row(
+            prefs,
+            4,
+            "doc.badge.plus",
+            p.l("启用新建文件", "Enable New File"),
+            Cmd::Toggle(system::NEW_FILES),
+            Switch(p.new_files),
         );
     }
     fn group(&mut self, count: usize, height: f64) -> Group {
@@ -304,7 +356,9 @@ impl Layout<'_> {
         let colors = match cmd {
             Cmd::Language | Cmd::Toggle(system::WATCH) | Cmd::Record(1) | Cmd::AutoUpdate => t.mint,
             Cmd::Toggle(system::COPIED) | Cmd::Login | Cmd::Record(2) | Cmd::SetShelf => t.gold,
-            Cmd::Toggle(system::HIDE | system::VIDEOS) | Cmd::Project => draw::INDIGO,
+            Cmd::ImageVisibility
+            | Cmd::Toggle(system::VIDEOS | system::NEW_FILES)
+            | Cmd::Project => draw::INDIGO,
             _ => t.accent,
         };
         let d = if group.height > 50. { 34. } else { 30. };
@@ -315,6 +369,7 @@ impl Layout<'_> {
             colors,
         );
         let mut space = 76.;
+        let mut action_row = row;
         let detail = match accessory {
             Accessory::Switch(on) => {
                 let track = rect(row.right() - 55., cy - 12., 42., 24.);
@@ -324,6 +379,67 @@ impl Layout<'_> {
                 } else {
                     p.l("已关闭", "Off")
                 }
+            }
+            Accessory::History(value) => {
+                let frame = rect(row.right() - 106., cy - 15., 94., 30.);
+                self.s.tile(
+                    frame,
+                    9.,
+                    t.background,
+                    if self.editing { t.accent } else { t.stroke },
+                    if self.editing { 1.5 } else { 0.9 },
+                );
+                let hint = p.l("0 表示不限", "0 for unlimited");
+                let w = draw::text_width(hint, 12., 0.16) + 5.;
+                space = frame.w + w + 38.;
+                self.s.right(
+                    rect(frame.x - w - 10., row.y, w, row.h),
+                    hint,
+                    12.,
+                    0.16,
+                    t.secondary,
+                );
+                self.controls.limit = Some(rect(frame.x + 5., cy - 10., frame.w - 10., 20.));
+                value
+            }
+            Accessory::Images(value) => {
+                space = 184.;
+                self.controls.images = Some(rect(row.right() - 174., cy - 14., 165., 28.));
+                value
+            }
+            Accessory::ShelfMode(value) => {
+                let mut right = row.right() - 9.;
+                if !p.adaptive {
+                    let frame = rect(right - 77., cy - 15., 74., 30.);
+                    self.s.tile(
+                        frame,
+                        9.,
+                        t.background,
+                        if self.editing { t.accent } else { t.stroke },
+                        if self.editing { 1.5 } else { 0.9 },
+                    );
+                    self.controls.shelf_limit =
+                        Some(rect(frame.x + 5., cy - 10., frame.w - 10., 20.));
+                    self.hit(
+                        frame,
+                        Cmd::SetShelf,
+                        p.l(
+                            "保留数量，输入正整数",
+                            "Shelf limit, enter a positive number",
+                        ),
+                    );
+                    right = frame.x - 6.;
+                    action_row.w = right - row.x;
+                }
+                let width = if p.adaptive { 165. } else { 110. };
+                self.controls.shelf_mode = Some(rect(right - width, cy - 14., width, 28.));
+                space = row.right() - right + width + 8.;
+                value
+            }
+            Accessory::Popup(value) => {
+                space = 145.;
+                self.controls.language = Some(rect(row.right() - 135., cy - 14., 126., 28.));
+                value
             }
             Accessory::Value(value) => {
                 space = (draw::text_width(value, 13., 0.24) + 48.).clamp(90., 201.);
@@ -336,11 +452,7 @@ impl Layout<'_> {
                 );
                 self.s.icon(
                     rect(row.right() - 25., cy - 6., 12., 12.),
-                    if cmd == Cmd::Language {
-                        "chevron.up.chevron.down"
-                    } else {
-                        "chevron.right"
-                    },
+                    "chevron.right",
                     t.action,
                 );
                 value
@@ -370,13 +482,50 @@ impl Layout<'_> {
                 text
             }
         };
-        self.s.text(
-            rect(row.x + 54., row.y, row.w - space - 54., row.h),
-            title,
-            14.,
-            0.25,
-            t.ink,
-        );
+        let mut title_frame = rect(row.x + 54., row.y, row.w - space - 54., row.h);
+        let help = if cmd == Cmd::Toggle(system::NEW_FILES) && p.new_files {
+            match self.grants.finder {
+                create::FinderState::Disabled => Some((
+                    Cmd::FinderHelp,
+                    p.l("需启用访达扩展", "Enable Finder extension"),
+                )),
+                state if state.enabled() && !self.grants.paste => Some((
+                    Cmd::RenameHelp,
+                    if self.grants.paste_pending {
+                        p.l(
+                            "自动改名等待授权生效，暂按回车改名",
+                            "Access pending · Press Return to rename",
+                        )
+                    } else {
+                        p.l(
+                            "按回车改名 · 开启自动改名",
+                            "Return to rename · Enable auto-rename",
+                        )
+                    },
+                )),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some((_, hint)) = help.as_ref() {
+            title_frame.y = cy - 1.;
+            title_frame.h = 21.;
+            let width = draw::text_width(hint, 11.5, 0.22) + 4.;
+            self.s.text(
+                rect(title_frame.x, cy - 20., width, 19.),
+                *hint,
+                11.5,
+                0.22,
+                t.accent,
+            );
+            self.s.icon(
+                rect(title_frame.x + width, cy - 15., 10., 10.),
+                "chevron.right",
+                t.accent,
+            );
+        }
+        self.s.text(title_frame, title, 14., 0.25, t.ink);
         if !matches!(accessory, Accessory::Disabled) {
             let label = if cmd == Cmd::SetHistory {
                 format!(
@@ -386,7 +535,16 @@ impl Layout<'_> {
             } else {
                 format!("{title} · {detail}")
             };
-            self.hit(row, cmd, label);
+            self.hit(action_row, cmd, label);
+            if let Some((action, hint)) = help {
+                // Keep the switch independent of the shortcut to System Settings.
+                let help_width = (draw::text_width(hint, 11.5, 0.22) + 25.).min(title_frame.w);
+                self.hit(
+                    rect(title_frame.x - 3., cy - 21., help_width, 20.),
+                    action,
+                    hint,
+                );
+            }
         }
     }
     fn keys(&mut self, row: Rect, value: &str, recording: bool) -> f64 {
@@ -417,11 +575,16 @@ impl Layout<'_> {
     fn shelf(&mut self) {
         use Accessory::*;
         let p = self.p;
-        self.heading(p.l(
-            "收集来源 · 视频和文件只引用原件",
-            "Sources · Videos and files link to originals",
-        ));
-        let media = self.group(6, 37.);
+        let t = self.palette;
+        self.heading(if p.enabled {
+            p.l(
+                "收集来源 · 视频和文件只引用原件",
+                "Sources · Files and videos link to originals",
+            )
+        } else {
+            p.l("收集来源 · 已暂停", "Sources · Paused")
+        });
+        let media = self.group(5, 37.);
         for (i, (symbol, name, key, on)) in [
             (
                 "rectangle.topthird.inset.filled",
@@ -448,12 +611,6 @@ impl Layout<'_> {
                 p.files,
             ),
             (
-                "eye.slash",
-                p.l("在历史中隐藏图片", "Hide images in history"),
-                system::HIDE,
-                p.hide,
-            ),
-            (
                 "folder",
                 p.l("监听系统截图目录", "Watch screenshot folder"),
                 system::WATCH,
@@ -465,69 +622,121 @@ impl Layout<'_> {
         {
             self.row(media, i, symbol, name, Cmd::Toggle(key), Switch(on));
         }
-        let limits = self.group(2, 38.);
+        let options = self.group(2, 42.);
         self.row(
-            limits,
+            options,
             0,
-            "arrow.left.and.right",
-            p.l("自适应屏幕宽度", "Fit to screen width"),
-            Cmd::Toggle(system::ADAPT),
-            Switch(p.adaptive),
+            "photo.stack",
+            p.l("历史中的图片", "History images"),
+            Cmd::ImageVisibility,
+            Images(p.images.label(p)),
         );
-        let limit = if p.adaptive {
-            p.l("自适应", "Fit screen").to_string()
-        } else {
-            format!("{} {}", p.shelf, p.l("项", "items"))
-        };
         self.row(
-            limits,
+            options,
             1,
             "square.stack",
-            p.l("图片架保留上限", "Shelf limit"),
-            Cmd::SetShelf,
-            Value(&limit),
+            p.l("保留数量", "Shelf limit"),
+            Cmd::ShelfMode,
+            ShelfMode(shelf_choices(p)[usize::from(p.adaptive)]),
         );
-        let actions = self.take(42.);
-        let width = (actions.w - 2. * GAP) / 3.;
-        for (i, (cmd, icon, label)) in [
-            (Cmd::Shelf, "photo.stack", p.l("显示图片架", "Show shelf")),
-            (Cmd::Import, "plus", p.l("导入文件", "Import files")),
-            (Cmd::Purge, "trash", p.l("清理已移除项", "Purge removed")),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let r = rect(
-                actions.x + i as f64 * (width + GAP),
-                actions.y,
-                width,
-                actions.h,
-            );
-            if r.clip(self.list).h > 0. {
-                let hover = self.hover(r);
-                if i == 0 {
-                    self.s.sunny(r, 14., hover);
-                } else {
-                    self.palette.button(self.s, r, hover);
+        let hint = self.take(20.);
+        let text = if !p.enabled {
+            p.l(
+                "启用图片架后生效，各收集选项将保留。",
+                "Paused until the shelf is enabled. Choices are kept.",
+            )
+        } else {
+            match p.images {
+                system::ImageVisibility::HideShelved => p.l(
+                    "图片移出架子后，保留期内的记录会重新显示。",
+                    "Removed images reappear if still in history.",
+                ),
+                system::ImageVisibility::ShowAll => p.l(
+                    "历史中也会显示已上架的图片。",
+                    "History also shows images on the shelf.",
+                ),
+                system::ImageVisibility::HideAll if !p.copied => p.l(
+                    "复制的图片在两处都不可见。",
+                    "Copied images hidden in both places.",
+                ),
+                system::ImageVisibility::HideAll => {
+                    p.l("历史中已隐藏全部图片。", "All history images are hidden.")
                 }
-                let color = if i == 0 {
-                    NAVY
-                } else if i == 2 {
-                    self.palette.danger
-                } else {
-                    self.palette.accent
-                };
-                self.s
-                    .icon(rect(r.x + 12., r.y + 13., 16., 16.), icon, color);
-                self.s.center(
-                    rect(r.x + 32., r.y, r.w - 42., r.h),
-                    label,
-                    12.5,
-                    0.29,
-                    color,
-                );
-                self.hit(r, cmd, label);
             }
+        };
+        let mut info = rect(hint.x + 6., hint.y + 2., hint.w - 12., hint.h);
+        if p.enabled && p.images == system::ImageVisibility::HideAll {
+            // An old true preference cannot tell us whether hiding all images
+            // was intentional. Offer the narrower rule without exposing old
+            // items until the user explicitly chooses it.
+            let label = p.l("改为仅隐藏已上架", "Hide shelved only");
+            let width = draw::text_width(label, 12., 0.25) + 19.;
+            let link = rect(info.right() - width, info.y - 2., width, 24.);
+            info.w -= width + 6.;
+            if self.hover(link) {
+                self.s.fill(link, 8., t.hover);
+            }
+            self.s.text(
+                rect(link.x + 3., link.y, link.w - 15., link.h),
+                label,
+                12.,
+                0.25,
+                t.accent,
+            );
+            self.s.icon(
+                rect(link.right() - 11., link.center().y - 5., 10., 10.),
+                "chevron.right",
+                t.accent,
+            );
+            self.hit(
+                link,
+                Cmd::ChooseImageVisibility(system::ImageVisibility::HideShelved),
+                label,
+            );
+        }
+        self.s.text(info, text, 12., 0.15, t.secondary);
+        let bar = self.take(42.);
+        if bar.clip(self.list).h > 0. {
+            t.surface(self.s, bar, 14.);
+            let count = if self.removed == 0 {
+                p.l("暂无已移除项", "No removed items").to_owned()
+            } else if p.english() {
+                format!("Removed · {}", self.removed)
+            } else {
+                format!("已移除 {} 项", self.removed)
+            };
+            self.s.icon(
+                rect(bar.x + 15., bar.y + 13., 16., 16.),
+                "trash",
+                t.secondary,
+            );
+            self.s.text(
+                rect(bar.x + 43., bar.y, bar.w - 195., bar.h),
+                &count,
+                13.,
+                0.2,
+                t.secondary,
+            );
+            let label = p.l("永久清理…", "Purge items…");
+            let button = rect(bar.right() - 132., bar.y + 4., 124., 34.);
+            let enabled = self.removed > 0;
+            if enabled {
+                if self.hover(button) {
+                    self.s.fill(button, 11., t.hover);
+                }
+                self.hit(button, Cmd::Purge, format!("{label} · {count}"));
+            }
+            self.s.right(
+                rect(button.x, bar.y, button.w - 6., bar.h),
+                label,
+                13.,
+                0.26,
+                if enabled {
+                    t.danger
+                } else {
+                    t.secondary.a(0.55)
+                },
+            );
         }
     }
     fn shortcuts(&mut self, recording: Option<usize>) {
@@ -542,11 +751,12 @@ impl Layout<'_> {
             reset,
             p.l("恢复默认快捷键", "Restore default shortcuts"),
         );
-        let keys = self.group(3, 70.);
+        let keys = self.group(p.bindings.len(), 45.);
         for (i, (glyph, label)) in [
             ("doc.on.clipboard", p.l("剪贴板历史", "Clipboard history")),
             ("photo.stack", p.l("顶部图片架", "Capture shelf")),
             ("viewfinder", p.l("框选截图", "Screenshot")),
+            ("text.viewfinder", p.l("屏幕取字", "Select screen text")),
         ]
         .into_iter()
         .enumerate()
@@ -566,7 +776,7 @@ impl Layout<'_> {
                 Accessory::Shortcut(&key, active),
             );
         }
-        let note = self.take(128.);
+        let note = self.take(116.);
         if note.clip(self.list).h > 0. {
             let background = if t.theme.dark {
                 Color(0x1e375c, 1.)
@@ -575,7 +785,7 @@ impl Layout<'_> {
             };
             self.s.fill(note, 17., background);
             self.s.duck(
-                rect(note.right() - 111., note.y + 12., 100., 104.),
+                rect(note.right() - 111., note.y + 8., 96., 100.),
                 Duck::Wink,
             );
             self.s.icon(
@@ -587,7 +797,7 @@ impl Layout<'_> {
                 p.l("自定义快捷键", "Customize a shortcut"),
                 p.l(
                     "点选上方任意一行，按下新的组合键。",
-                    "Click a row, then press a new key combination.",
+                    "Click a row, then press the new keys.",
                 ),
                 p.l("按 Esc 取消录制。", "Press Esc to cancel recording."),
                 if p.enabled {
@@ -595,12 +805,12 @@ impl Layout<'_> {
                 } else {
                     p.l(
                         "启用图片架后，对应的快捷键才会生效。",
-                        "The shelf shortcut works when the shelf is on.",
+                        "Turn on the shelf to use its shortcut.",
                     )
                 },
             ];
             for (i, text) in lines.into_iter().enumerate() {
-                let y = note.top() - 36. - i as f64 * 24.;
+                let y = note.top() - 33. - i as f64 * 23.;
                 self.s.text(
                     rect(note.x + 18., y, note.w - 147., 23.),
                     text,
@@ -702,9 +912,19 @@ struct Group {
 enum Accessory<'a> {
     Switch(bool),
     Value(&'a str),
+    History(&'a str),
+    Popup(&'a str),
+    Images(&'a str),
+    ShelfMode(&'a str),
     Action(&'a str),
     Shortcut(&'a str, bool),
     Disabled,
+}
+fn shelf_choices(p: &Prefs) -> [&'static str; 2] {
+    [
+        p.l("固定数量", "Fixed"),
+        p.l("自适应屏幕宽度", "Fit screen width"),
+    ]
 }
 fn split_shortcut(label: &str) -> (&str, &str) {
     let key = label.trim_start_matches(['⌘', '⌥', '⌃', '⇧']);
@@ -713,9 +933,60 @@ fn split_shortcut(label: &str) -> (&str, &str) {
 impl Settings {
     pub fn new() -> Self {
         let f = rr(ui::active_screen().visibleFrame());
-        let r = rect(0., 0., 488., (f.h - 48.).clamp(390., 556.)).at(f.center());
+        let r = rect(0., 0., 436., (f.h - 48.).clamp(390., 556.)).at(f.center());
+        let win = Window::new(Id::Settings, r);
+        // Separate controls keep delayed end-editing callbacks unambiguous
+        // when the user leaves one page and immediately edits the other.
+        let field = |tag| {
+            let limit = NSTextField::initWithFrame(NSTextField::alloc(mt()), NSRect::ZERO);
+            limit.setTag(tag);
+            limit.setBezeled(false);
+            limit.setBordered(false);
+            limit.setDrawsBackground(false);
+            limit.setFocusRingType(NSFocusRingType::None);
+            limit.setEditable(true);
+            limit.setSelectable(true);
+            limit.setUsesSingleLineMode(true);
+            limit.setAlignment(NSTextAlignment::Center);
+            limit.setFont(Some(&NSFont::systemFontOfSize_weight(14., 0.26)));
+            unsafe { limit.setDelegate(Some(ProtocolObject::from_ref(&*win.view))) };
+            limit.setHidden(true);
+            win.view.addSubview(&limit);
+            limit
+        };
+        let popup = |action| {
+            let control = NSPopUpButton::initWithFrame_pullsDown(
+                NSPopUpButton::alloc(mt()),
+                NSRect::ZERO,
+                false,
+            );
+            // Canvas outlives these controls and handles their selectors.
+            unsafe {
+                control.setTarget(Some(&win.view));
+                control.setAction(Some(action));
+            }
+            control.setHidden(true);
+            win.view.addSubview(&control);
+            control
+        };
+        let limit = field(0);
+        let shelf_limit = field(ui::SHELF_LIMIT_TAG);
+        let language = popup(sel!(languageChanged:));
+        let images = popup(sel!(imageVisibilityChanged:));
+        let shelf_mode = popup(sel!(shelfModeChanged:));
+        for choice in system::Language::ALL {
+            language.addItemWithTitle(&ns(choice.name()));
+        }
         Self {
-            win: Window::new(Id::Settings, r),
+            win,
+            limit,
+            language,
+            shelf_limit,
+            images,
+            shelf_mode,
+            saving_limit: None,
+            saving_shelf: None,
+            removed: 0,
             page: Page::General,
             scroll: 0.,
             maximum: 0.,
@@ -723,8 +994,135 @@ impl Settings {
             access: access::Status::default(),
         }
     }
+    pub fn editing_limit(&self) -> bool {
+        self.limit.currentEditor().is_some() || self.shelf_limit.currentEditor().is_some()
+    }
+    pub fn focus_limit(&self, shelf: bool) {
+        let field = if shelf {
+            &self.shelf_limit
+        } else {
+            &self.limit
+        };
+        if !field.isHidden() {
+            self.win.panel.makeFirstResponder(Some(field));
+            unsafe { field.selectText(None) };
+        }
+    }
+    pub fn finish_edit(&self) {
+        if self.editing_limit() {
+            self.win.panel.makeFirstResponder(Some(&self.win.view));
+        }
+    }
+    pub fn cancel_edit(&self, p: &Prefs) {
+        if self.shelf_limit.currentEditor().is_some() {
+            self.shelf_limit.abortEditing();
+            self.shelf_limit.setStringValue(&ns(&self
+                .saving_shelf
+                .map_or(p.shelf, |(_, n)| n)
+                .to_string()));
+        } else {
+            self.limit.abortEditing();
+            self.limit
+                .setStringValue(&ns(&self.saving_limit.unwrap_or(p.history).to_string()));
+        }
+        self.win.panel.makeFirstResponder(Some(&self.win.view));
+    }
+    fn position_controls(&self, frames: Controls, list: Rect, p: &Prefs, t: Palette) {
+        let place = |view: &NSView, rect: Option<Rect>| {
+            let Some(rect) = rect.filter(|r| r.y >= list.y && r.top() <= list.top()) else {
+                view.setHidden(true);
+                return;
+            };
+            let mut frame = nr(rect);
+            frame.origin.y = frame.origin.y.round();
+            if view.frame() != frame {
+                view.setFrame(frame);
+            }
+            view.setHidden(false);
+        };
+        // Hover and permission polling can redraw a page during an edit.
+        for (field, frame, value, label) in [
+            (
+                &self.limit,
+                frames.limit,
+                self.saving_limit.unwrap_or(p.history).to_string(),
+                p.l("历史记录上限，0 表示不限", "History limit, 0 for unlimited"),
+            ),
+            (
+                &self.shelf_limit,
+                frames.shelf_limit,
+                p.shelf.to_string(),
+                p.l(
+                    "图片架保留数量，输入正整数",
+                    "Shelf limit, enter a positive number",
+                ),
+            ),
+        ] {
+            if field.currentEditor().is_some()
+                && frame.is_none_or(|r| r.y < list.y || r.top() > list.top())
+            {
+                self.finish_edit();
+            }
+            place(field, frame);
+            if field.currentEditor().is_none() {
+                if field.stringValue().to_string() != value {
+                    field.setStringValue(&ns(&value));
+                }
+                field.setTextColor(Some(&t.ink.native()));
+            }
+            field.setAccessibilityLabel(Some(&ns(label)));
+        }
+        place(&self.language, frames.language);
+        place(&self.images, frames.images);
+        place(&self.shelf_mode, frames.shelf_mode);
+        let appearance = NSAppearance::appearanceNamed(unsafe {
+            match (t.theme.dark, t.theme.contrast) {
+                (false, false) => NSAppearanceNameAqua,
+                (true, false) => NSAppearanceNameDarkAqua,
+                (false, true) => NSAppearanceNameAccessibilityHighContrastAqua,
+                (true, true) => NSAppearanceNameAccessibilityHighContrastDarkAqua,
+            }
+        });
+        for popup in [&self.language, &self.images, &self.shelf_mode] {
+            popup.setAppearance(appearance.as_deref());
+        }
+        let sync = |popup: &NSPopUpButton, label: &str, choices: &[&str], value: &str| {
+            // A fresh NSPopUpButton has no items. AppKit raises an exception
+            // for itemAtIndex(0) on an empty menu, even though the binding
+            // returns an Option. Rebuild only on first use or language changes.
+            if popup.numberOfItems() != choices.len() as isize
+                || popup
+                    .itemAtIndex(0)
+                    .is_none_or(|item| item.title().to_string() != choices[0])
+            {
+                popup.removeAllItems();
+                for choice in choices {
+                    popup.addItemWithTitle(&ns(choice));
+                }
+            }
+            popup.setAccessibilityLabel(Some(&ns(label)));
+            popup.selectItemWithTitle(&ns(value));
+        };
+        sync(
+            &self.images,
+            p.l("历史中的图片", "History images"),
+            &system::ImageVisibility::ALL.map(|v| v.label(p)),
+            p.images.label(p),
+        );
+        let modes = shelf_choices(p);
+        sync(
+            &self.shelf_mode,
+            p.l("图片架保留方式", "Shelf limit mode"),
+            &modes,
+            modes[usize::from(p.adaptive)],
+        );
+        self.language
+            .setAccessibilityLabel(Some(&ns(p.l("语言", "Language"))));
+        self.language.selectItemWithTitle(&ns(p.language.name()));
+    }
     pub fn select(&mut self, page: Page) {
         if self.page != page {
+            self.finish_edit();
             self.page = page;
             self.scroll = 0.;
         }
@@ -760,9 +1158,6 @@ impl Settings {
             );
         }
     }
-    pub fn refresh_permissions(&mut self, p: &Prefs) {
-        self.access = access::Status::read(p.isolated);
-    }
     pub fn render(&mut self, p: &Prefs, updater: Option<&system::Updater>, notice: &str) {
         self.render_with_theme(p, updater, notice, Theme::current());
     }
@@ -773,6 +1168,15 @@ impl Settings {
         notice: &str,
         t: Theme,
     ) {
+        let mut pending;
+        let p = if let Some((adaptive, count)) = self.saving_shelf {
+            pending = p.clone();
+            pending.shelf = count;
+            pending.adaptive = adaptive;
+            &pending
+        } else {
+            p
+        };
         let frame = self.win.bounds();
         let h = frame.h;
         let w = frame.w;
@@ -798,7 +1202,7 @@ impl Settings {
         if t.solid {
             s.right(
                 rect(close.x - 238., close.y, 222., close.h),
-                p.l("实色面板 · 跟随系统", "Solid panels · System setting"),
+                p.l("实色面板 · 跟随系统", "Solid panels · System"),
                 12.5,
                 0.17,
                 palette.secondary,
@@ -853,6 +1257,9 @@ impl Settings {
                 top: start,
                 p,
                 grants: self.access,
+                editing: self.editing_limit(),
+                removed: self.removed,
+                controls: Controls::default(),
             };
             match self.page {
                 Page::General => grid.general(login),
@@ -862,6 +1269,7 @@ impl Settings {
             }
             self.maximum = (start - grid.top - list.h - GAP + 2.).max(0.);
             if self.scroll <= self.maximum {
+                self.position_controls(grid.controls, list, p, palette);
                 break;
             }
             self.scroll = self.maximum;

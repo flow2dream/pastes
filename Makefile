@@ -31,6 +31,7 @@ test-core:
 	cargo test --locked --all-targets
 
 test-native: build
+	cargo run --locked --bin pastes-finder -- --self-test
 	./scripts/test-native.sh "build/Debug/Pastes Rust Debug.app"
 
 check:

@@ -29,24 +29,83 @@ impl Drop for Sandbox {
     }
 }
 #[test]
+fn shelf_history_projection_follows_live_paths_without_changing_the_saved_group() -> Result<()> {
+    let s = Sandbox::new();
+    let mut st = s.store();
+    let paths = [
+        s.0.join("album"),
+        s.0.join("keep\nme.txt"),
+        s.0.join("other.mov"),
+    ];
+    fs::create_dir(&paths[0])?;
+    fs::write(&paths[1], "Data")?;
+    fs::write(&paths[2], "Movie")?;
+    let all = FileSelection::capture(paths.to_vec())?;
+    let key = st.history.add_files(&all, 0)?;
+    st.history.pin(&key)?;
+    st.history.add_text(&all.path_text(), None, 0)?;
+    let folder = st.library.link_files(&all.items()[..1], false)?.unwrap();
+    let mut partial = st.snapshot()?;
+    partial.hide_shelved_files();
+    let visible = FileSelection::capture(paths[1..].to_vec())?;
+    assert_eq!(partial.files(&key), Some(&visible));
+    let pinned = partial.history.iter().find(|i| i.pinned).unwrap();
+    assert_eq!(pinned.content, visible.path_text());
+    st.history.touch_files(&key)?;
+    st.library.link_files(all.items(), false)?;
+    let mut full = st.snapshot()?;
+    full.hide_shelved_files();
+    assert_eq!(full.history.len(), 1);
+    assert_eq!(full.history[0].content, all.path_text());
+    assert!(full.history[0].files.is_none());
+    assert_eq!(st.history.detail(&key)?, Payload::Files(all.clone()));
+    st.library.remove(&folder, Remove::One)?;
+    let mut removed = st.snapshot()?;
+    removed.hide_shelved_files();
+    assert_eq!(removed.files(&key).unwrap().items(), &all.items()[..1]);
+    st.library.undo()?;
+    let mut restored = st.snapshot()?;
+    restored.hide_shelved_files();
+    assert!(restored.files(&key).is_none());
+    st.library.set_limit(Limit {
+        count: 1,
+        including_pins: false,
+    })?;
+    let mut limited = st.snapshot()?;
+    limited.hide_shelved_files();
+    assert_eq!(limited.files(&key).unwrap().items().len(), 2);
+    let mut unavailable = st.snapshot()?;
+    unavailable.library_error = Some("offline".into());
+    unavailable.hide_shelved_files();
+    assert_eq!(unavailable.files(&key), Some(&all));
+    Ok(())
+}
+#[test]
 fn text_dedup_and_blobs() -> Result<()> {
     let s = Sandbox::new();
     let mut h = History::open(&s.db())?;
     let key = "中\0文 🦀";
     let rtf = b"{\x00\xff}";
-    h.add_text(&format!(" \n{key}\t"), Some(rtf), 0)?;
+    let exact = format!(" \n{key}\t");
+    h.add_text(&exact, Some(rtf), 0)?;
     let a = h.list()?[0].id.clone();
     h.pin(&a)?;
-    h.add_text("b", None, 0)?;
     h.add_text(key, None, 0)?;
+    assert!(!h.list()?[0].rich);
+    h.add_text(&exact, Some(rtf), 0)?;
     assert!(h.list()?[0].pinned);
-    assert_eq!(h.detail(&a)?, Payload::Text(key.into(), Some(rtf.to_vec())));
-    h.add_text(key, Some(&[]), 0)?;
+    assert_eq!(
+        h.detail(&a)?,
+        Payload::Text(exact.clone(), Some(rtf.to_vec()))
+    );
+    h.add_text(&exact, None, 0)?;
     h.add_text("  \r\n", None, 0)?;
     drop(h);
     let h = History::open(&s.db())?;
-    assert_eq!(h.list()?.len(), 2);
-    assert_eq!(h.detail(&a)?, Payload::Text(key.into(), Some(vec![])));
+    assert_eq!(h.list()?.len(), 4);
+    assert_eq!(h.list()?[0].content, "  \r\n");
+    assert!(!h.list()?[1].rich);
+    assert_eq!(h.detail(&a)?, Payload::Text(exact, Some(rtf.to_vec())));
     Ok(())
 }
 #[test]
@@ -268,6 +327,93 @@ fn put(store: &mut Storage, bytes: &[u8]) -> String {
     store
         .save_image(bytes, "image.png", Target::Copy, false, 0)
         .unwrap()
+}
+#[test]
+fn history_image_links_follow_visible_cards_without_touching_originals() -> Result<()> {
+    let s = Sandbox::new();
+    let mut store = s.store();
+    let standalone = store.history.add_image(b"history only", 0, false)?;
+    let key = put(&mut store, b"first");
+    let first = store.library.get(&key)?.history.clone().unwrap();
+    store.history.pin(&first)?;
+    assert_eq!(put(&mut store, b"first"), key);
+    let visible = store.snapshot()?;
+    assert_eq!(visible.shelved_images(), [first.as_str()].into());
+    assert!(!visible.shelved_images().contains(standalone.as_str()));
+    store.library.remove(&key, Remove::One)?;
+    assert!(store.snapshot()?.shelved_images().is_empty());
+    assert!(
+        store
+            .snapshot()?
+            .history
+            .iter()
+            .any(|row| row.id == first && row.pinned)
+    );
+    store.library.undo()?;
+    assert!(store.snapshot()?.shelved_images().contains(first.as_str()));
+    store.library.take(&key)?;
+    assert!(store.snapshot()?.shelved_images().is_empty());
+    store.library.give_back(&key)?;
+    let mut offline = store.snapshot()?;
+    assert!(offline.shelved_images().contains(first.as_str()));
+    offline.library_error = Some("offline".into());
+    assert!(offline.shelved_images().is_empty());
+    drop(store);
+    let mut store = s.store();
+    assert!(store.snapshot()?.shelved_images().contains(first.as_str()));
+    store.library.set_limit(Limit {
+        count: 1,
+        including_pins: false,
+    })?;
+    let second = put(&mut store, b"newest");
+    let remaining = store.library.get(&second)?.history.clone().unwrap();
+    assert_eq!(
+        store.snapshot()?.shelved_images(),
+        [remaining.as_str()].into()
+    );
+    assert_eq!(
+        store.history.detail(&first)?,
+        Payload::Image(b"first".to_vec())
+    );
+    assert_eq!(
+        store.history.detail(&standalone)?,
+        Payload::Image(b"history only".to_vec())
+    );
+    Ok(())
+}
+#[test]
+fn editing_a_card_does_not_hide_an_independent_identical_history_row() -> Result<()> {
+    let s = Sandbox::new();
+    let mut store = s.store();
+    let key = put(&mut store, b"original");
+    let original = store.library.get(&key)?.clone();
+    let other = store.history.add_image(b"original", 0, true)?;
+    let linked = original.history.unwrap();
+    assert_eq!(store.snapshot()?.shelved_images(), [linked.as_str()].into());
+    store.save_image(
+        b"edited",
+        "copy",
+        Target::Overwrite {
+            key: key.clone(),
+            expected: original.digest,
+            returning: false,
+        },
+        false,
+        0,
+    )?;
+    let changed = store.library.get(&key)?.history.clone().unwrap();
+    assert_ne!(changed, linked);
+    assert_eq!(
+        store.snapshot()?.shelved_images(),
+        [changed.as_str()].into()
+    );
+    for id in [other, linked] {
+        assert_eq!(
+            store.history.detail(&id)?,
+            Payload::Image(b"original".to_vec())
+        );
+    }
+    Ok(())
 }
 #[test]
 fn single_writer_and_file_isolation() -> Result<()> {

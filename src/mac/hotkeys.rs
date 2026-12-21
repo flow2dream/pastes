@@ -127,7 +127,7 @@ pub fn check() -> Result<()> {
 }
 pub struct Hotkeys {
     handler: Handle,
-    refs: [Option<(u32, Handle)>; 3],
+    refs: [Option<(u32, Handle)>; PREFIX.len()],
     counter: u32,
     isolated: bool,
 }
@@ -156,7 +156,7 @@ impl Hotkeys {
         }
         Ok(Self {
             handler,
-            refs: [None; 3],
+            refs: [None; PREFIX.len()],
             counter: 0,
             isolated,
         })

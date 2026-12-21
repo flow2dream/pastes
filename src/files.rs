@@ -99,8 +99,24 @@ impl FileSelection {
         }
         Ok(Self(items))
     }
+    pub fn merge(groups: impl IntoIterator<Item = Self>) -> Result<Self> {
+        let mut items = vec![];
+        for group in groups {
+            group.check_available()?;
+            items.extend(group.0);
+        }
+        if items.is_empty() {
+            return Err("No files selected".into());
+        }
+        Ok(Self(items))
+    }
     pub fn items(&self) -> &[FileRef] {
         &self.0
+    }
+    /// Filter saved references without resolving paths or reading the originals.
+    pub fn excluding(mut self, paths: &std::collections::HashSet<PathBuf>) -> Option<Self> {
+        self.0.retain(|file| !paths.contains(&file.path));
+        (!self.0.is_empty()).then_some(self)
     }
     /// Do this before clearing the pasteboard. Never paste a partial selection.
     pub fn check_available(&self) -> Result<()> {

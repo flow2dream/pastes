@@ -44,6 +44,7 @@ pub struct App {
     notice_until: Instant,
     last_poll: Instant,
     last_refresh: Instant,
+    last_access_check: Instant,
     pub watch: Option<(PathBuf, SystemTime, Tracker)>,
     pub watching: bool,
     pub last_scan: Instant,
@@ -57,6 +58,11 @@ pub struct App {
     pub movies: HashMap<u64, Movie>,
     pub capturing: bool,
     pub capture: Option<capture::Capture>,
+    pub reading: reader::Reading,
+    pub finder_rename: Option<create::FinderRename>,
+    finder_menu: Option<pastes::finder_switch::MenuState>,
+    limit_revision: u64,
+    pub last_region: Option<[f64; 8]>,
 }
 impl Drop for App {
     fn drop(&mut self) {
@@ -81,10 +87,13 @@ impl App {
             Some(f) => f,
             None => p.folder()?,
         };
-        let (worker, snap) = Worker::start(
+        let (worker, mut snap) = Worker::start(
             folder.clone(),
             p.limit(ui::active_screen().visibleFrame().size.width),
         )?;
+        if p.enabled {
+            snap.hide_shelved_files();
+        }
         if !isolated && !p.dev && trace.root.is_none() {
             system::recover_legacy(&folder)
         }
@@ -94,13 +103,15 @@ impl App {
         if !isolated {
             focus.observe(ui::front(), std::process::id() as i32)
         }
+        let mut settings = panels::Settings::new();
+        settings.removed = snap.hidden;
         Ok(Self {
             hub,
             hooks: None,
             prefs: p,
             quit: false,
             history: panels::HistoryPanel::new(),
-            settings: panels::Settings::new(),
+            settings,
             context: vec![],
             snap,
             board,
@@ -125,6 +136,7 @@ impl App {
             notice_until: now,
             last_poll: now,
             last_refresh: now,
+            last_access_check: now,
             watch: None,
             watching: false,
             last_scan: now,
@@ -138,15 +150,28 @@ impl App {
             movies: HashMap::new(),
             capturing: false,
             capture: None,
+            reading: Default::default(),
+            finder_rename: None,
+            finder_menu: None,
+            limit_revision: 0,
+            last_region: system::last_region(isolated),
         })
     }
     pub fn setup(&mut self) {
         self.hooks = Some(Hooks::install(&self.hub, &self.prefs));
+        // Complete an interrupted opt-out before the next search.
+        if !self.prefs.index_text && self.snap.history.iter().any(|v| v.ocr.is_some()) {
+            self.edit_data(|s| s.history.forget_recognition());
+        }
         if self.prefs.isolated {
             self.timing();
             return;
         }
         self.trace.event("launch", self.focus.target, None);
+        self.finder_menu = NSBundle::mainBundle()
+            .bundleIdentifier()
+            .and_then(|id| pastes::finder_switch::MenuState::host(&id.to_string()));
+        self.publish_new_file_setting();
         self.history.pinned = self.trace.paste;
         self.register();
         if let Some(problem) = self.snap.library_error.as_deref() {
@@ -166,11 +191,11 @@ impl App {
                 Ok(u) => self.updater = Some(u),
                 Err(e) => self.error(e),
             };
-            if !CGPreflightPostEventAccess() {
+            if !runtime::launching_from_finder() && !CGPreflightPostEventAccess() {
                 CGRequestPostEventAccess();
             }
         }
-        if self.prefs.dev {
+        if self.prefs.dev && !runtime::launching_from_finder() {
             self.toggle_history(false)
         }
         self.timing();
@@ -184,6 +209,11 @@ impl App {
         match (parent.canonicalize(), self.folder.canonicalize()) {
             (Ok(p), Ok(root)) => !p.starts_with(root),
             _ => false,
+        }
+    }
+    fn publish_new_file_setting(&self) {
+        if let Some(menu) = &self.finder_menu {
+            menu.publish(self.prefs.new_files);
         }
     }
     pub fn next(&mut self) -> u64 {
@@ -213,6 +243,29 @@ impl App {
         self.later
             .push((Instant::now() + Duration::from_millis(ms), Box::new(f)))
     }
+    pub fn compute<T: Send + 'static>(
+        &mut self,
+        task: impl FnOnce() -> Result<T> + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<T>) + Send + 'static,
+    ) {
+        let tx = self.tx.clone();
+        match std::thread::Builder::new()
+            .name("Pastes recognition".into())
+            .spawn(move || {
+                let result = objc2::rc::autoreleasepool(|_| task());
+                let _ = tx.send(Box::new(move |app| done(app, result)));
+            }) {
+            Ok(_) => self.pending += 1,
+            Err(e) => {
+                self.reading.reset_worker();
+                self.close_reader();
+                if self.editors.values().any(Editor::direct_selection) {
+                    self.close_editors()
+                }
+                self.error(e.into())
+            }
+        }
+    }
     pub fn queue<T: Send + 'static>(
         &mut self,
         refresh: bool,
@@ -230,8 +283,23 @@ impl App {
             let _ = tx.send(Box::new(move |app| {
                 if let Some(s) = snapshot {
                     match s {
-                        Ok(snapshot) => {
+                        Ok(mut snapshot) => {
+                            if app.prefs.enabled {
+                                snapshot.hide_shelved_files();
+                            }
                             app.history.invalidate();
+                            // Never silently expand or reduce a pending paste when
+                            // a selected file group moves on or off the shelf.
+                            if app
+                                .history
+                                .picks
+                                .ids()
+                                .iter()
+                                .any(|key| app.snap.files(key) != snapshot.files(key))
+                            {
+                                app.history.picks.stop();
+                            }
+                            app.settings.removed = snapshot.hidden;
                             app.snap = snapshot;
                             app.refresh()
                         }
@@ -268,6 +336,9 @@ impl App {
     }
     fn refresh_appearance(&mut self) {
         self.refresh();
+        if let Some(r) = &self.reading.panel {
+            r.render(&self.prefs)
+        }
         for ed in self.editors.values() {
             ed.render(&self.prefs);
         }
@@ -311,7 +382,7 @@ impl App {
         }
     }
     pub fn register(&mut self) {
-        for i in 0..3 {
+        for i in 0..self.prefs.bindings.len() {
             if i == 1 && !self.prefs.enabled {
                 continue;
             }
@@ -379,6 +450,8 @@ impl App {
                 .iter()
                 .any(|(t, _)| *t < Instant::now() + Duration::from_millis(280))
             || !self.editors.is_empty()
+            || self.reading.panel.is_some()
+            || self.finder_rename.is_some()
             || !self.movies.is_empty()
             || self.shelf.win.visible()
             || self.history.win.visible()
@@ -396,7 +469,52 @@ impl App {
             self.timer = Some((interval, self.hub.timer(interval)))
         }
     }
+    /// Use the current process's actual post-event permission for both surfaces.
+    /// The same check also runs immediately before automatic paste.
+    pub(super) fn refresh_access(&mut self) {
+        let status = access::Status::read(self.prefs.isolated);
+        if self.prefs.isolated {
+            self.settings.access = status;
+        } else {
+            self.apply_access(status);
+        }
+    }
+    pub(super) fn apply_access(&mut self, status: access::Status) {
+        let changed = self.settings.access != status;
+        self.settings.access = status;
+        let denied = !status.paste;
+        if self.history.needs_paste_access != denied {
+            self.history.needs_paste_access = denied;
+            if !denied
+                && matches!(
+                    self.notice.as_str(),
+                    "已复制，尚未授权" | "Copied. Access required."
+                )
+            {
+                self.notice.clear();
+            }
+            if self.history.win.visible() {
+                self.render_history();
+            }
+        }
+        if changed && self.settings.win.visible() {
+            self.settings
+                .render(&self.prefs, self.updater.as_ref(), &self.notice);
+        }
+    }
+    fn poll_access(&mut self) {
+        if self.settings.win.visible() {
+            self.refresh_access();
+        } else if self.history.win.visible() && !self.prefs.isolated {
+            self.apply_access(access::Status {
+                paste: CGPreflightPostEventAccess(),
+                paste_pending: false,
+                ..self.settings.access
+            });
+        }
+    }
     pub fn tick(&mut self) {
+        self.tick_rename();
         while let Ok(done) = self.rx.try_recv() {
             self.pending = self.pending.saturating_sub(1);
             done(self);
@@ -424,21 +542,13 @@ impl App {
         if self.history.win.visible() && self.history.check_query() {
             self.render_history()
         }
+        if self.last_access_check.elapsed() >= Duration::from_millis(500) {
+            self.last_access_check = now;
+            self.poll_access();
+        }
         if self.last_refresh.elapsed() > Duration::from_secs(1) {
             self.last_refresh = now;
             let theme = Theme::current();
-            if self.settings.win.visible() {
-                self.settings.refresh_permissions(&self.prefs);
-            }
-            if self.history.win.visible()
-                && self.history.needs_paste_access
-                && !self.prefs.isolated
-                && CGPreflightPostEventAccess()
-            {
-                self.history.needs_paste_access = false;
-                self.notice.clear();
-                self.render_history();
-            }
             if theme != self.theme {
                 self.theme = theme;
                 self.refresh_appearance();
@@ -473,6 +583,7 @@ impl App {
         }
         self.tick_shelf();
         self.tick_editors();
+        self.index_next();
         self.tick_movies();
         self.tick_floats();
         if let Some(log) = &mut self.trace.zoom {
@@ -497,11 +608,9 @@ impl App {
             Err(e) => Ok((None, Some(e.to_string()))),
         }
     }
-    pub(super) fn remember_file_copy(&mut self, files: FileSelection, collect: bool) {
-        // Board::commit marks the new changeCount as our own. Record it once
-        // here, and never feed a shelf click back into shelf collection.
-        let mut prefs = self.prefs.clone();
-        prefs.enabled &= collect;
+    fn remember_file_copy(&mut self, files: FileSelection) {
+        // The Finder service writes the board itself, so the listener skips it.
+        let prefs = self.prefs.clone();
         let epoch = self.presentation_epoch;
         self.queue(
             true,
@@ -532,7 +641,7 @@ impl App {
                     .board
                     .commit(request, Ok(board::Prepared::Files(files.clone())))
                 {
-                    Ok(Some(_)) => a.remember_file_copy(files, true),
+                    Ok(Some(_)) => a.remember_file_copy(files),
                     Ok(None) => (),
                     Err(e) => a.error(e),
                 }
@@ -545,8 +654,19 @@ impl App {
         };
         let limit = self.prefs.history;
         match value {
-            board::Input::Ready(Payload::Text(s, r)) => {
-                self.edit_data(move |store| store.history.add_text(&s, r.as_deref(), limit))
+            board::Input::Ready(value @ (Payload::Text(..) | Payload::Rich(_))) => {
+                let generation = self.board.raw.changeCount();
+                self.queue(
+                    true,
+                    move |s| s.history.remember(&value, limit),
+                    move |a, result| match result {
+                        Ok(k) if a.board.raw.changeCount() == generation => {
+                            a.board.live = Some((k, generation))
+                        }
+                        Ok(_) => (),
+                        Err(e) => a.error(e),
+                    },
+                )
             }
             input => {
                 let prefs = self.prefs.clone();
@@ -568,6 +688,7 @@ impl App {
                                 let (key, error) = Self::record_files(s, &files, &prefs)?;
                                 return Ok((key, None, error));
                             }
+                            Payload::Rich(_) => unreachable!("handled above"),
                             Payload::Text(s0, r) => {
                                 s.history.add_text(&s0, r.as_deref(), limit)?;
                                 return Ok((None, None, None));
@@ -603,6 +724,7 @@ impl App {
         }
     }
     pub fn toggle_history(&mut self, mouse: bool) {
+        self.history.picks.stop();
         if self.history.win.visible() {
             self.history.win.hide();
             self.board.cancel_pending();
@@ -631,14 +753,17 @@ impl App {
             .l("原项目不可用，请重新复制", "Item unavailable. Copy again.")
     }
     fn reveal_files(&mut self, key: String) {
+        let Some(files) = self.snap.files(&key).cloned() else {
+            return;
+        };
         self.focus.cancel();
         let request = self.board.request();
         self.queue(
             false,
             move |s| {
-                let Payload::Files(files) = s.history.detail(&key)? else {
-                    return Err("Expected a file selection".into());
-                };
+                if !s.history.contains(&key)? {
+                    return Err("Selection changed".into());
+                }
                 files.check_available()?;
                 Ok(files)
             },
@@ -657,7 +782,57 @@ impl App {
             },
         );
     }
-    fn history_copy(&mut self, key: String, paste: bool) {
+    pub(super) fn selection_menu(&self) -> Vec<(&'static str, Cmd)> {
+        let p = &self.prefs;
+        let picks = &self.history.picks;
+        let action = picks.action(&self.snap.history);
+        let mut entries = Vec::new();
+        if !matches!(action, Action::Empty | Action::Mixed | Action::Missing) {
+            entries.push((p.l("复制所选内容", "Copy selection"), Cmd::CopyPicks));
+        }
+        if action == (Action::Text { plain: false })
+            && self
+                .snap
+                .history
+                .iter()
+                .any(|row| row.rich && picks.index(&row.id).is_some())
+        {
+            entries.push((
+                p.l("以纯文本合并粘贴", "Merge as plain text"),
+                Cmd::SubmitPlain,
+            ));
+        }
+        entries.push((p.l("取消多选", "Cancel selection"), Cmd::TogglePicks));
+        entries
+    }
+    fn submit_picks(&mut self, copy: bool, plain: bool) {
+        if !self.history.picks.active {
+            return;
+        }
+        let a = self.history.picks.action(&self.snap.history);
+        if matches!(a, Action::Empty | Action::Mixed | Action::Missing) {
+            return;
+        }
+        self.history_copy(
+            self.history.picks.ids().to_vec(),
+            !copy && !matches!(a, Action::Files(_)),
+            plain || matches!(a, Action::Text { plain: true }),
+            a,
+        );
+    }
+    fn history_copy(&mut self, keys: Vec<String>, paste: bool, plain: bool, action: Action) {
+        if keys.is_empty()
+            || keys
+                .iter()
+                .any(|key| !self.snap.history.iter().any(|row| &row.id == key))
+        {
+            return;
+        }
+        let multi = self.history.picks.active;
+        let file = keys
+            .first()
+            .and_then(|key| self.snap.history.iter().find(|v| v.id == *key))
+            .is_some_and(|v| v.files.is_some());
         // A pinned panel may stay open across app switches. Capture the current
         // destination now, never at the end of the asynchronous SQLite read.
         if paste && self.history.pinned && !self.prefs.isolated {
@@ -675,24 +850,51 @@ impl App {
             None,
         );
         let request = self.board.request();
+        // Only bypass rewriting a live copy if we observed this exact record
+        // and generation in this process. A matching string alone is insufficient.
+        let live = self
+            .board
+            .live
+            .as_ref()
+            .filter(|(id, g)| {
+                paste
+                    && !plain
+                    && !file
+                    && keys.len() == 1
+                    && keys[0] == *id
+                    && *g == self.board.raw.changeCount()
+            })
+            .map(|v| v.1);
+        if let (Some(g), Some(intent)) = (live, intent)
+            && self.trace.board.is_none()
+        {
+            self.history.picks.stop();
+            self.start_paste(intent, g);
+            return;
+        }
+        let shelf_paths = if file && self.prefs.enabled {
+            self.snap.shelf_paths()
+        } else {
+            Default::default()
+        };
+        let recopy = (file && !paste && !multi).then(|| keys[0].clone());
         let unavailable = self.file_unavailable();
         self.queue(
             false,
             move |s| {
-                let payload = s.history.detail(&key)?;
-                let files = matches!(payload, Payload::Files(_));
-                board::Prepared::new(payload)
-                    .map_err(|e| if files { unavailable.into() } else { e })
+                batch::Output::load(&s.history, &keys, action, plain, &shelf_paths)
+                    .map_err(|e| if file { unavailable.into() } else { e })
             },
             move |a, r| {
+                if !a.board.current(request) {
+                    return;
+                }
+                let r = r.and_then(batch::Output::finish);
                 if paste && intent.is_some_and(|i| !a.focus.current(i)) {
                     a.trace.event("paste_cancelled", target, None);
                     return;
                 }
-                let copied = match &r {
-                    Ok(board::Prepared::Files(files)) if !paste => Some(files.clone()),
-                    _ => None,
-                };
+                let copied_files = !paste && matches!(&r, Ok(board::Prepared::Files(_)));
                 match a.board.commit(request, r) {
                     Err(e) => {
                         a.trace.event("copy_failed", target, None);
@@ -700,9 +902,15 @@ impl App {
                     }
                     Ok(None) => a.trace.event("copy_cancelled", target, None),
                     Ok(Some(g)) => {
+                        if multi {
+                            a.history.picks.stop();
+                            a.refresh()
+                        }
                         a.trace.event("copy_written", target, Some(g));
-                        if let Some(files) = copied {
-                            a.remember_file_copy(files, false);
+                        if copied_files {
+                            if let Some(key) = recopy {
+                                a.edit_data(move |s| s.history.touch_files(&key));
+                            }
                             a.history.release_for_paste();
                             a.note(a.prefs.l(
                                 "已复制文件 · 按 ⌘V 粘贴",
@@ -726,37 +934,47 @@ impl App {
 }
 
 use board::thumbnail;
+use pastes::selection::Action;
+const SHORTCUT_COMMANDS: [Cmd; PREFIX.len()] =
+    [Cmd::History, Cmd::Shelf, Cmd::Shot, Cmd::ScreenText];
 impl App {
+    pub(super) fn status_entries(&self) -> Vec<(&'static str, Cmd)> {
+        let p = &self.prefs;
+        let mut entries = vec![
+            (p.l("搜索剪贴板…", "Search clipboard…"), Cmd::SearchHistory),
+            (p.l("框选截图", "Take a screenshot"), Cmd::Shot),
+            (p.l("屏幕取字", "Select screen text"), Cmd::ScreenText),
+            (p.l("显示或收起图片架", "Toggle capture shelf"), Cmd::Shelf),
+            ("", Cmd::Noop),
+            (p.l("设置…", "Settings…"), Cmd::Settings),
+            (p.l("退出 Pastes", "Quit Pastes"), Cmd::Quit),
+        ];
+        if self.trace.zoom.is_some() {
+            entries.insert(4, (p.l("缩放实时日志", "Live zoom log"), Cmd::LogShow));
+        }
+        entries
+    }
     pub fn event(&mut self, event: Event) -> Result<()> {
         match event {
             Event::Timer => self.tick(),
             Event::Press(id, cmd) => self.command(id, cmd)?,
-            Event::Status(false) => self.toggle_history(false),
+            Event::Status(false) => {
+                self.cancel_rename();
+                self.toggle_history(false)
+            }
             Event::Status(true) => {
-                let p = self.prefs.clone();
-                self.hide_shelf();
-                let mut entries = vec![
-                    (p.l("剪贴板历史", "Clipboard history"), Cmd::History),
-                    (p.l("框选截图", "Take a screenshot"), Cmd::Shot),
-                    (p.l("显示或收起图片架", "Toggle capture shelf"), Cmd::Shelf),
-                    (p.l("导入文件…", "Import files…"), Cmd::Import),
-                    ("", Cmd::Noop),
-                    (p.l("设置…", "Settings…"), Cmd::Settings),
-                    (p.l("退出 Pastes", "Quit Pastes"), Cmd::Quit),
-                ];
-                if self.trace.zoom.is_some() {
-                    entries.insert(4, (p.l("缩放实时日志", "Live zoom log"), Cmd::LogShow));
-                }
-                self.menu(Id::History, entries, None)
+                self.cancel_rename();
+                self.menu(Id::History, self.status_entries(), None);
+                // A timer can be queued ahead of the menu selection. Do not
+                // let a long menu interaction expire the shelf under the shot.
+                self.shelf.defer_auto_hide();
             }
             Event::Shortcut(n) => {
                 if let Some(i) = self.keys.action(n)
                     && !self.capturing
                 {
-                    self.command(
-                        Id::History,
-                        [Cmd::History, Cmd::Shelf, Cmd::Shot][i].clone(),
-                    )?
+                    self.cancel_rename();
+                    self.command(Id::History, SHORTCUT_COMMANDS[i].clone())?
                 }
             }
             Event::Menu(i) => {
@@ -765,13 +983,19 @@ impl App {
                 }
             }
             Event::Outside(right) => {
+                self.cancel_rename();
+                if self.reading.panel.is_none()
+                    && self.editors.values().any(Editor::direct_selection)
+                {
+                    self.close_editors()
+                }
                 self.focus.cancel();
                 if !self.history.pinned && self.history.win.visible() {
                     self.board.cancel_pending();
                 }
                 self.source_click = (right && self.prefs.enabled && self.prefs.copied)
                     .then(|| (ui::front(), rp(NSEvent::mouseLocation()), Instant::now()));
-                if !self.history.pinned {
+                if !self.capturing && !self.history.pinned {
                     self.history.win.hide();
                 }
                 self.deselect();
@@ -779,13 +1003,22 @@ impl App {
                     self.record(None)
                 }
             }
+            Event::Active => self.poll_access(),
             Event::Front(pid) => {
+                if pid != std::process::id() as i32
+                    && self.finder_rename.as_ref().is_none_or(|r| r.pid() != pid)
+                {
+                    self.cancel_rename();
+                }
                 self.focus.observe(pid, std::process::id() as i32);
                 if pid != std::process::id() as i32 {
                     self.presentation_epoch = self.presentation_epoch.wrapping_add(1);
-                    self.hide_shelf();
+                    if !self.capturing {
+                        self.settings.finish_edit();
+                        self.hide_shelf();
+                    }
                     self.deselect();
-                    if !self.history.pinned {
+                    if !self.capturing && !self.history.pinned {
                         self.history.win.hide()
                     }
                     if self.settings.recording.is_some() {
@@ -794,6 +1027,12 @@ impl App {
                 }
             }
             Event::Space => {
+                self.cancel_rename();
+                if self.reading.panel.is_none()
+                    && self.editors.values().any(Editor::direct_selection)
+                {
+                    self.close_editors()
+                }
                 self.presentation_epoch = self.presentation_epoch.wrapping_add(1);
                 self.source_click = None;
                 self.board.cancel_pending();
@@ -805,12 +1044,13 @@ impl App {
                 }
             }
             Event::Rescreen => {
+                self.cancel_rename();
                 self.presentation_epoch = self.presentation_epoch.wrapping_add(1);
                 self.hide_shelf();
                 if self.history.win.visible() {
                     self.render_history();
                 }
-                self.update_limit(self.prefs.clone());
+                self.resize_shelf_limit();
                 if self.capturing {
                     self.close_editors()
                 }
@@ -831,6 +1071,8 @@ impl App {
             }
             Event::Zoom(..) => {}
             Event::Import(paths, pin) => self.import_files(paths, pin),
+            Event::NewFile(ext, dir) => self.new_file(ext, dir)?,
+            Event::FolderService(dir) => self.folder_service(dir),
             Event::CopyFiles(paths) => self.copy_finder_selection(paths),
             Event::Dragging(b) => {
                 self.shelf.dropping = b;
@@ -854,6 +1096,7 @@ impl App {
             k
         };
         if matches!(k, Mouse::Down | Mouse::Right) {
+            self.cancel_rename();
             self.focus.cancel();
         }
         if k == Mouse::Down && !matches!(id, Id::Floating(_) | Id::ZoomLog) {
@@ -867,6 +1110,14 @@ impl App {
             }
         };
         let win = match id {
+            Id::Reader => {
+                if let Some(r) = &mut self.reading.panel
+                    && let Some(cmd) = r.pointer(k, p, &self.prefs)
+                {
+                    self.command(id, cmd)?
+                }
+                return Ok(());
+            }
             Id::History => &self.history.win,
             Id::Settings => &self.settings.win,
             Id::ZoomLog => {
@@ -886,9 +1137,18 @@ impl App {
             _ => return Ok(()),
         };
         let command = win.view.hit(p);
+        if id == Id::Settings
+            && matches!(k, Mouse::Down | Mouse::Right)
+            && !matches!(command, Some(Cmd::SetHistory | Cmd::SetShelf))
+        {
+            self.settings.finish_edit();
+        }
         match k {
             Mouse::Move => win.view.tooltip(p),
             Mouse::Down => {
+                if id == Id::History {
+                    self.board.cancel_pending();
+                }
                 self.selected = command.map(|c| (id, c));
                 if self.selected.is_none() && p.y > win.bounds().h - 69. {
                     self.moving = Some((id, rp(NSEvent::mouseLocation()), win.frame().origin()))
@@ -908,11 +1168,51 @@ impl App {
                     && window == id
                     && Some(&cmd) == command.as_ref()
                 {
+                    let mods = hotkeys::mods(event.modifierFlags());
+                    let cmd = match cmd {
+                        Cmd::Pick(k, _) => Cmd::Pick(k, mods & SHIFT != 0),
+                        Cmd::Paste(k) | Cmd::CopyHistory(k)
+                            if id == Id::History && mods & (CMD | SHIFT) != 0 =>
+                        {
+                            Cmd::Pick(k, mods & SHIFT != 0)
+                        }
+                        Cmd::Paste(k)
+                            if id == Id::History
+                                && mods & ALT != 0
+                                && self.snap.history.iter().any(|v| {
+                                    v.id == k
+                                        && !v.image
+                                        && v.files.is_none()
+                                        && !v.content.is_empty()
+                                }) =>
+                        {
+                            Cmd::PastePlain(k)
+                        }
+                        Cmd::SubmitPicks
+                            if mods & ALT != 0
+                                && matches!(
+                                    self.history.picks.action(&self.snap.history),
+                                    Action::Text { .. }
+                                ) =>
+                        {
+                            self.submit_picks(false, true);
+                            return Ok(());
+                        }
+                        other => other,
+                    };
                     self.command(id, cmd)?
                 }
             }
             Mouse::Right => {
                 self.selected = None;
+                if self.history.picks.active && id == Id::History {
+                    self.menu(
+                        id,
+                        self.selection_menu(),
+                        Some(rp(NSEvent::mouseLocation())),
+                    );
+                    return Ok(());
+                }
                 if let Some(Cmd::Paste(key) | Cmd::CopyHistory(key)) = command {
                     let pref = self.prefs.clone();
                     let Some(item) = self.snap.history.iter().find(|i| i.id == key) else {
@@ -924,6 +1224,22 @@ impl App {
                         pref.l("复制", "Copy")
                     };
                     let mut entries = vec![(label, Cmd::CopyHistory(key.clone()))];
+                    if item.image {
+                        entries.push((
+                            pref.l("提取图片文字…", "Extract text…"),
+                            Cmd::ReadHistory(key.clone()),
+                        ))
+                    }
+                    if !item.image && item.files.is_none() && !item.content.is_empty() {
+                        entries.push((
+                            pref.l("以纯文本粘贴  ⌥ 单击", "Paste as plain text  ⌥ click"),
+                            Cmd::PastePlain(key.clone()),
+                        ))
+                    }
+                    entries.push((
+                        pref.l("多选  ⌘ 单击", "Select multiple  ⌘ click"),
+                        Cmd::Pick(key.clone(), false),
+                    ));
                     if let Some(files) = &item.files {
                         let copy = if files.items().len() == 1 {
                             pref.l("复制路径", "Copy Path")
@@ -981,6 +1297,20 @@ impl App {
             self.receive_key(index, b);
             return Ok(());
         }
+        if id == Id::Settings && self.settings.editing_limit() {
+            match b.code {
+                53 => {
+                    self.settings.cancel_edit(&self.prefs);
+                    self.refresh();
+                    return Ok(());
+                }
+                36 | 76 => {
+                    self.settings.finish_edit();
+                    return Ok(());
+                }
+                _ => (),
+            }
+        }
         if id == Id::Settings
             && b.mods == CMD
             && let Some(page) = panels::Page::shortcut(b.code)
@@ -988,6 +1318,17 @@ impl App {
             return self.command(id, Cmd::SettingsPage(page));
         }
         let cmd = match (id, b.code, b.mods) {
+            (Id::History, 53, _) if self.history.picks.active => Cmd::TogglePicks,
+            (Id::History, 36 | 76, ALT)
+                if self.history.picks.active
+                    && matches!(
+                        self.history.picks.action(&self.snap.history),
+                        Action::Text { .. }
+                    ) =>
+            {
+                Cmd::SubmitPlain
+            }
+            (Id::History, 36 | 76, _) if self.history.picks.active => Cmd::SubmitPicks,
             (Id::History, 53, _) if !self.history.query.is_empty() => Cmd::ClearSearch,
             (Id::History, 36 | 76, _) => self
                 .history
@@ -1018,7 +1359,21 @@ impl App {
         let p = self.prefs.clone();
         let l = |zh: &'static str, en: &'static str| p.l(zh, en);
         match cmd {
+            Cmd::NewAt(dir, ext) => self.new_file(ext, dir)?,
+            Cmd::FinderSettings | Cmd::FinderHelp => {
+                if !p.isolated {
+                    create::management();
+                }
+                self.refresh_access();
+            }
             Cmd::History => self.toggle_history(true),
+            Cmd::SearchHistory => {
+                if self.history.win.visible() {
+                    self.history.focus_search();
+                } else {
+                    self.toggle_history(true);
+                }
+            }
             Cmd::Quit => self.quit = true,
             Cmd::Settings => {
                 self.focus.cancel();
@@ -1026,7 +1381,7 @@ impl App {
                 self.hide_shelf();
                 self.notice.clear();
                 ui::activate();
-                self.settings.refresh_permissions(&p);
+                self.refresh_access();
                 self.settings
                     .render(&p, self.updater.as_ref(), &self.notice);
                 self.settings.win.show(true);
@@ -1037,18 +1392,23 @@ impl App {
                         self.record(None);
                     }
                     self.settings.select(page);
+                    if page == panels::Page::General {
+                        self.refresh_access();
+                    }
                     self.notice.clear();
                     self.settings
                         .render(&p, self.updater.as_ref(), &self.notice);
                 }
             }
             Cmd::Close => match id {
+                Id::Reader => self.close_reader(),
                 Id::History => {
                     self.history.win.hide();
                     self.board.cancel_pending();
                     self.focus.cancel()
                 }
                 Id::Settings => {
+                    self.settings.finish_edit();
                     if self.settings.recording.is_some() {
                         self.record(None)
                     }
@@ -1064,6 +1424,20 @@ impl App {
                 }
                 _ => {}
             },
+            Cmd::ReadHistory(key) => self.read_stored(key, false),
+            Cmd::ReadShelf(key) => self.read_stored(key, true),
+            Cmd::IndexText => self.toggle_index(),
+            Cmd::ReadAll => {
+                if let Some(r) = self.reading.panel.as_mut() {
+                    r.all(&p)
+                }
+            }
+            Cmd::ReadMode(t) => {
+                if let Some(r) = self.reading.panel.as_mut() {
+                    r.mode(t, &p)
+                }
+            }
+            Cmd::CopyRead => self.copy_read()?,
             Cmd::LogShow => {
                 if let Some(log) = &mut self.trace.zoom {
                     log.show(&p)
@@ -1107,8 +1481,44 @@ impl App {
                     self.edit_data(|s| s.history.clear())
                 }
             }
-            Cmd::Paste(k) => self.history_copy(k, true),
-            Cmd::CopyHistory(k) => self.history_copy(k, false),
+            Cmd::TogglePicks => {
+                self.board.cancel_pending();
+                self.focus.cancel();
+                self.notice.clear();
+                if self.history.picks.active {
+                    self.history.picks.stop()
+                } else {
+                    self.history.picks.start();
+                    if !self.prefs.isolated {
+                        self.history.win.panel.makeKeyWindow();
+                        self.history
+                            .win
+                            .panel
+                            .makeFirstResponder(Some(&self.history.win.view));
+                    }
+                }
+                self.render_history()
+            }
+            Cmd::Pick(k, extend) => {
+                self.board.cancel_pending();
+                self.focus.cancel();
+                self.notice.clear();
+                if !self.history.picks.active && !self.prefs.isolated {
+                    self.history.win.panel.makeKeyWindow();
+                    self.history
+                        .win
+                        .panel
+                        .makeFirstResponder(Some(&self.history.win.view));
+                }
+                self.history.choose(&self.snap, &k, extend)?;
+                self.render_history()
+            }
+            Cmd::SubmitPicks => self.submit_picks(false, false),
+            Cmd::SubmitPlain => self.submit_picks(false, true),
+            Cmd::CopyPicks => self.submit_picks(true, false),
+            Cmd::Paste(k) => self.history_copy(vec![k], true, false, Action::Single),
+            Cmd::PastePlain(k) => self.history_copy(vec![k], true, true, Action::Single),
+            Cmd::CopyHistory(k) => self.history_copy(vec![k], false, false, Action::Single),
             Cmd::AddFilesToShelf(k) => {
                 self.focus.cancel();
                 self.board.cancel_pending();
@@ -1144,9 +1554,16 @@ impl App {
                 self.refresh()
             }
             Cmd::Language => {
-                self.prefs.en = !p.en;
-                self.prefs.save();
-                self.refresh_appearance()
+                if !self.settings.language.isHidden() && !p.isolated {
+                    unsafe { self.settings.language.performClick(None) };
+                }
+            }
+            Cmd::ChooseLanguage(language) => {
+                if language != p.language {
+                    self.prefs.language = language;
+                    self.prefs.save();
+                    self.refresh_appearance();
+                }
             }
             Cmd::Login => {
                 if !p.isolated {
@@ -1169,10 +1586,9 @@ impl App {
                 self.record(None);
                 result?;
             }
-            Cmd::AutoPaste | Cmd::CapturePermission => {
+            Cmd::AutoPaste | Cmd::RenameHelp | Cmd::CapturePermission => {
                 access::request(&p, cmd == Cmd::CapturePermission);
-                self.settings.refresh_permissions(&p);
-                self.history.needs_paste_access = !p.isolated && !self.settings.access.paste;
+                self.refresh_access();
                 self.refresh()
             }
             Cmd::RevealApp => access::reveal(&p),
@@ -1196,12 +1612,22 @@ impl App {
             }
             Cmd::Toggle(key) => {
                 match key {
-                    system::COPIED => self.prefs.copied = !p.copied,
-                    system::VIDEOS | system::FILES => {
-                        let flag = if key == system::VIDEOS {
-                            &mut self.prefs.videos
-                        } else {
-                            &mut self.prefs.files
+                    system::NEW_FILES => {
+                        self.prefs.new_files = !p.new_files;
+                        if !self.prefs.new_files {
+                            self.cancel_rename();
+                        }
+                        self.prefs.save();
+                        self.publish_new_file_setting();
+                        self.refresh();
+                        return Ok(());
+                    }
+                    system::COPIED | system::VIDEOS | system::FILES | system::WATCH => {
+                        let flag = match key {
+                            system::COPIED => &mut self.prefs.copied,
+                            system::VIDEOS => &mut self.prefs.videos,
+                            system::FILES => &mut self.prefs.files,
+                            _ => &mut self.prefs.watch,
                         };
                         *flag = !*flag;
                         if *flag && !p.enabled {
@@ -1209,20 +1635,16 @@ impl App {
                             return Ok(());
                         }
                     }
-                    system::HIDE => self.prefs.hide = !p.hide,
-                    system::WATCH => self.prefs.watch = !p.watch,
                     system::ENABLED => {
                         self.prefs.enabled = !p.enabled;
                         if p.enabled {
-                            self.hide_shelf()
+                            self.hide_shelf();
+                            // Read unfiltered groups back from the serial worker.
+                            self.queue(true, |_| Ok(()), |_, _| {});
+                        } else {
+                            self.filter_shelf_files();
                         }
                         self.record(None)
-                    }
-                    system::ADAPT => {
-                        let mut new = p.clone();
-                        new.adaptive = !p.adaptive;
-                        self.update_limit(new);
-                        return Ok(());
                     }
                     _ => {}
                 }
@@ -1230,45 +1652,92 @@ impl App {
                 self.scan();
                 self.refresh()
             }
-            Cmd::SetHistory | Cmd::SetShelf => {
-                let history = cmd == Cmd::SetHistory;
-                let (title, initial) = if history {
-                    (
-                        l("历史记录上限，0 表示不限", "History limit, 0 for unlimited"),
-                        p.history.to_string(),
-                    )
+            Cmd::SetHistory | Cmd::SetShelf => self.settings.focus_limit(cmd == Cmd::SetShelf),
+            Cmd::ImageVisibility | Cmd::ShelfMode => {
+                let popup = if cmd == Cmd::ImageVisibility {
+                    &self.settings.images
                 } else {
-                    (
-                        l("指定图片架保留数量", "Set capture shelf limit"),
-                        p.shelf.to_string(),
-                    )
+                    &self.settings.shelf_mode
                 };
-                if let Some(v) = system::input(&p, title, &initial, NSModalPanelWindowLevel) {
-                    let Ok(value) = v.trim().parse::<i64>() else {
-                        return Err(l("请输入整数", "Enter a whole number").into());
-                    };
-                    if value < 0 || (!history && value == 0) {
-                        return Err(l("数量超出范围", "Invalid limit").into());
-                    }
-                    if history {
-                        self.queue(
-                            true,
-                            move |s| s.history.limit(value),
-                            move |a, r| match r {
-                                Ok(()) => {
-                                    a.prefs.history = value;
-                                    a.prefs.save();
-                                    a.refresh()
-                                }
-                                Err(e) => a.error(e),
-                            },
-                        )
-                    } else {
-                        let mut n = p.clone();
-                        n.adaptive = false;
-                        n.shelf = value as usize;
-                        self.update_limit(n)
-                    }
+                if !popup.isHidden() && !p.isolated {
+                    unsafe { popup.performClick(None) };
+                }
+            }
+            Cmd::ChooseImageVisibility(choice) => {
+                if choice != p.images {
+                    self.prefs.images = choice;
+                    self.prefs.save();
+                    self.history.invalidate();
+                    self.refresh();
+                }
+            }
+            Cmd::ChooseShelfMode(adaptive) => {
+                let (mode, count) = self.shelf_options();
+                if adaptive != mode {
+                    self.settings.finish_edit();
+                    self.notice.clear();
+                    self.update_limit(adaptive, count);
+                }
+            }
+            Cmd::CommitHistory(raw) => {
+                let raw = raw.trim();
+                let Some(limit) = raw
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|v| *v >= 0 && raw.bytes().all(|b| b.is_ascii_digit()))
+                else {
+                    // The field delegate can report after another edit began.
+                    // Refresh restores only idle fields, keeping active input.
+                    self.note(l(
+                        "请输入非负整数，0 表示不限",
+                        "Enter 0 or a positive whole number",
+                    ));
+                    return Ok(());
+                };
+                if self.settings.saving_limit.unwrap_or(p.history) == limit {
+                    self.refresh();
+                    return Ok(());
+                }
+                self.settings.saving_limit = Some(limit);
+                self.notice.clear();
+                self.queue(
+                    true,
+                    move |s| s.history.limit(limit),
+                    move |a, result| {
+                        if a.settings.saving_limit == Some(limit) {
+                            a.settings.saving_limit = None;
+                        }
+                        match result {
+                            Ok(()) => {
+                                a.prefs.history = limit;
+                                a.prefs.save();
+                                a.refresh();
+                            }
+                            Err(e) => a.error(e),
+                        }
+                    },
+                );
+            }
+            Cmd::CommitShelf(raw) => {
+                let (adaptive, current) = self.shelf_options();
+                let raw = raw.trim();
+                let Some(count) = raw
+                    .parse::<isize>()
+                    .ok()
+                    .filter(|v| *v > 0 && raw.bytes().all(|b| b.is_ascii_digit()))
+                else {
+                    self.note(l(
+                        "图片架保留数量须为正整数",
+                        "Enter a positive whole number",
+                    ));
+                    return Ok(());
+                };
+                self.notice.clear();
+                if current != count as usize {
+                    // A delayed field callback must not switch the mode back.
+                    self.update_limit(adaptive, count as usize);
+                } else {
+                    self.refresh();
                 }
             }
             Cmd::Purge => {
@@ -1303,7 +1772,16 @@ impl App {
                     self.show_shelf(false)
                 }
             }
-            Cmd::Shot => self.begin_shot()?,
+            Cmd::ScreenText => {
+                if !self.capturing {
+                    self.close_reader();
+                    self.begin_text_capture()?;
+                }
+            }
+            Cmd::Shot => {
+                self.close_reader();
+                self.begin_shot()?
+            }
             Cmd::Import => {
                 let files = system::choose_files();
                 self.import_files(files, false)
@@ -1318,29 +1796,65 @@ impl App {
         }
         Ok(())
     }
+    fn filter_shelf_files(&mut self) {
+        if matches!(
+            self.history.picks.action(&self.snap.history),
+            Action::Files(_) | Action::Mixed
+        ) {
+            self.history.picks.stop();
+        }
+        self.snap.hide_shelved_files();
+        self.history.invalidate();
+    }
     pub fn enable_shelf(&mut self) {
         if !self.prefs.enabled {
             self.prefs.enabled = true;
+            self.filter_shelf_files();
             self.prefs.save();
             self.register();
             self.scan();
             self.refresh()
         }
     }
-    pub fn update_limit(&mut self, p: Prefs) {
+    fn shelf_options(&self) -> (bool, usize) {
+        self.settings
+            .saving_shelf
+            .unwrap_or((self.prefs.adaptive, self.prefs.shelf))
+    }
+    pub(super) fn resize_shelf_limit(&mut self) {
+        let (adaptive, count) = self.shelf_options();
+        if adaptive {
+            self.update_limit(adaptive, count);
+        }
+    }
+    fn update_limit(&mut self, adaptive: bool, count: usize) {
+        let mut p = self.prefs.clone();
+        p.adaptive = adaptive;
+        p.shelf = count;
         let limit = p.limit(ui::active_screen().visibleFrame().size.width);
+        // Multiple edits may finish while the previous limit is being saved.
+        // Only the latest reply may release the value shown in the editor.
+        self.limit_revision = self.limit_revision.wrapping_add(1);
+        let revision = self.limit_revision;
+        self.settings.saving_shelf = Some((adaptive, count));
         self.queue(
             true,
             move |s| s.library.set_limit(limit),
-            move |app, result| match result {
-                Ok(()) => {
-                    app.prefs.adaptive = p.adaptive;
-                    app.prefs.shelf = p.shelf;
-                    app.prefs.save();
-                    app.refresh()
+            move |app, result| {
+                if app.limit_revision == revision {
+                    app.settings.saving_shelf = None;
                 }
-                Err(e) => app.error(e),
+                match result {
+                    Ok(()) => {
+                        app.prefs.adaptive = adaptive;
+                        app.prefs.shelf = count;
+                        app.prefs.save();
+                        app.refresh()
+                    }
+                    Err(e) => app.error(e),
+                }
             },
-        )
+        );
+        self.refresh();
     }
 }

@@ -18,6 +18,12 @@
 	<string>APPL</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+    <key>CFBundleURLTypes</key>
+    <array><dict>
+        <key>CFBundleURLName</key><string>Pastes New File</string>
+        <key>CFBundleTypeRole</key><string>Editor</string>
+        <key>CFBundleURLSchemes</key><array><string>pastes-new</string></array>
+    </dict></array>
     <key>NSServices</key>
     <array><dict>
         <key>NSMenuItem</key><dict><key>default</key><string>Add to Pastes Capture Shelf</string></dict>
@@ -27,6 +33,11 @@
     </dict><dict>
         <key>NSMenuItem</key><dict><key>default</key><string>Copy to Pastes Clipboard</string></dict>
         <key>NSMessage</key><string>copySelectionToPastes</string>
+        <key>NSPortName</key><string>$(PRODUCT_NAME)</string>
+        <key>NSSendTypes</key><array><string>public.file-url</string><string>NSFilenamesPboardType</string></array>
+    </dict><dict>
+        <key>NSMenuItem</key><dict><key>default</key><string>New File in Folder with Pastes…</string></dict>
+        <key>NSMessage</key><string>createInPastesFolder</string>
         <key>NSPortName</key><string>$(PRODUCT_NAME)</string>
         <key>NSSendTypes</key><array><string>public.file-url</string><string>NSFilenamesPboardType</string></array>
     </dict></array>

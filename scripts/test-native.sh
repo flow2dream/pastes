@@ -27,6 +27,9 @@ case "$id" in
 esac
 test "$(/usr/bin/plutil -extract NSServices.0.NSMessage raw "$plist")" = addToCaptureShelf
 test "$(/usr/bin/plutil -extract NSServices.1.NSMessage raw "$plist")" = copySelectionToPastes
+test "$(/usr/bin/plutil -extract NSServices.2.NSMessage raw "$plist")" = createInPastesFolder
+test "$(/usr/bin/plutil -extract NSServices.2.NSPortName raw "$plist")" = "$(/usr/bin/plutil -extract CFBundleDisplayName raw "$plist")"
+test "$(/usr/bin/plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$plist")" = pastes-new
 test "$(/usr/bin/plutil -extract NSServices.1.NSPortName raw "$plist")" = "$(/usr/bin/plutil -extract CFBundleDisplayName raw "$plist")"
 /usr/bin/plutil -lint "$app/Contents/Resources/zh-Hans.lproj/ServicesMenu.strings" "$app/Contents/Resources/en.lproj/ServicesMenu.strings"
 test "$(/usr/bin/plutil -extract LSUIElement raw "$plist")" = true
@@ -37,6 +40,18 @@ version="$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$plist")"
 test "$version" = "$trial_version"
 build_number="$(awk '/^build-number =/ { print $3; exit }' "$trial_project/Cargo.toml")"
 test "$(/usr/bin/plutil -extract CFBundleVersion raw "$plist")" = "$build_number"
+plugin="$app/Contents/PlugIns/PastesFinder.appex"
+info="$plugin/Contents/Info.plist"
+/usr/bin/codesign --verify --strict "$plugin"
+test "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$info")" = "$id.finder"
+test "$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$info")" = "$version"
+test "$(/usr/bin/plutil -extract CFBundleVersion raw "$info")" = "$build_number"
+test "$(/usr/bin/plutil -extract NSExtension.NSExtensionPointIdentifier raw "$info")" = com.apple.FinderSync
+test "$(/usr/bin/plutil -extract NSExtension.NSExtensionPrincipalClass raw "$info")" = PastesFinderSync
+finder="$plugin/Contents/MacOS/pastes-finder"
+/usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$finder"
+/usr/bin/otool -L "$finder" | /usr/bin/grep FinderSync.framework
+test "$(/usr/bin/codesign -d --entitlements - --xml "$plugin" 2>/dev/null | /usr/bin/plutil -p - | /usr/bin/grep -c '"com.apple.security.app-sandbox" => true')" -eq 1
 test "$("$bin" --version)" = "Pastes $version (Rust)"
 /usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$bin"
 /usr/bin/otool -l "$bin" | /usr/bin/awk '$1 == "minos" && $2 == "26.0" { ok = 1 } END { exit !ok }'
@@ -51,8 +66,10 @@ export PASTES_DEBUG_DATA_DIRECTORY="$work/should-not-exist" PASTES_ZOOM_TRACE=1
 test ! -e "$PASTES_DEBUG_DATA_DIRECTORY"
 for preview in history history-four history-restored history-permission history-empty history-solid history-scrolled history-files history-files-search dark search search-empty \
         settings settings-en settings-small settings-allowed settings-contrast settings-shelf settings-about settings-keys \
+        history-picked settings-new settings-rename ocr ocr-en screen-text screen-text-keys screen-text-ready screen-text-all tools multiline tools-export tools-applied \
         settings-recording about-en shortcuts zoom-log \
         shelf shelf-empty shelf-drop shelf-mixed shelf-files shelf-sources shelf-sources-en shelf-editor screenshot screenshot-start \
+        shelf-adaptive shelf-removed shelf-privacy shelf-privacy-en \
         annotation-editor annotation-saving annotated text-empty text-editing text-edge text-export shelf-text floating floating-editor movie movie-floating; do
     test -s "$work/previews/$preview.png"
 done

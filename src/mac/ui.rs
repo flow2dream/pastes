@@ -8,6 +8,7 @@ pub enum Id {
     History,
     Settings,
     ZoomLog,
+    Reader,
     Shelf,
     Preview,
     Floating(u64),
@@ -31,6 +32,8 @@ pub enum Event {
     Zoom(Id, f64, Point),
     Import(Vec<PathBuf>, bool),
     CopyFiles(Vec<PathBuf>),
+    NewFile(&'static str, PathBuf),
+    FolderService(PathBuf),
     Dragging(bool),
     Dragged(NSDragOperation),
     Menu(usize),
@@ -39,6 +42,7 @@ pub enum Event {
     Timer,
     Outside(bool),
     Space,
+    Active,
     Front(i32),
     Rescreen,
 }
@@ -96,10 +100,12 @@ impl ActionElement {
         }
     }
 }
+pub(super) const SHELF_LIMIT_TAG: isize = 1;
 #[derive(Default)]
 pub struct Fields {
     id: Option<Id>,
     managed_drag: Cell<bool>,
+    text_regions: RefCell<Vec<Rect>>,
     scene: RefCell<Scene>,
     backdrop: RefCell<Option<glass::Backdrop>>,
 }
@@ -110,22 +116,61 @@ define_class!(
     #[ivars=Fields]
     pub struct Canvas;
     unsafe impl NSObjectProtocol for Canvas {}
-    // Only the annotation field uses this delegate. Let the input method
-    // interpret a key before translating editing commands into canvas actions.
-    unsafe impl NSTextFieldDelegate for Canvas {}
     unsafe impl NSControlTextEditingDelegate for Canvas {
-        #[unsafe(method(controlTextDidChange:))]
-        fn changed(&self, _notification: &NSNotification) {
-            if let Some(id @ Id::Editor(_))=self.identity() {
-                dispatch(Event::Press(id, Cmd::TextChanged));
+        #[unsafe(method(controlTextDidEndEditing:))]
+        fn limit_ended(&self, note: &NSNotification) {
+            if self.identity() == Some(Id::Settings)
+                && let Some(control) = note.object()
+                && let Some(field) = control.downcast_ref::<NSTextField>() {
+                let raw = field.stringValue().to_string();
+                let cmd = if field.tag() == SHELF_LIMIT_TAG { Cmd::CommitShelf(raw) } else { Cmd::CommitHistory(raw) };
+                dispatch(Event::Press(Id::Settings, cmd));
             }
         }
-        #[unsafe(method(control:textView:doCommandBySelector:))]
-        fn text_command(&self, _control: &NSControl, text: &NSTextView, selector: objc2::runtime::Sel) -> bool {
-            self.route_text_command(text, selector)
+    }
+    unsafe impl NSTextFieldDelegate for Canvas {}
+    unsafe impl NSTextDelegate for Canvas {
+        #[unsafe(method(textDidChange:))]
+        fn changed(&self,_note:&NSNotification){
+            if let Some(id @ Id::Editor(_))=self.identity(){dispatch(Event::Press(id,Cmd::TextChanged))}
+        }
+    }
+    unsafe impl NSTextViewDelegate for Canvas {
+        #[unsafe(method(textView:doCommandBySelector:))]
+        unsafe fn text_command(&self,text:&NSTextView,selector:objc2::runtime::Sel)->bool{
+            self.route_text_command(text,selector)
         }
     }
     impl Canvas {
+        #[unsafe(method(languageChanged:))]
+        fn language_changed(&self, popup: &NSPopUpButton) {
+            if self.identity() == Some(Id::Settings)
+                && let Some(&choice) = system::Language::ALL.get(popup.indexOfSelectedItem() as usize) {
+                dispatch(Event::Press(Id::Settings, Cmd::ChooseLanguage(choice)))
+            }
+        }
+        #[unsafe(method(imageVisibilityChanged:))]
+        fn image_visibility_changed(&self, popup: &NSPopUpButton) {
+            if self.identity() == Some(Id::Settings)
+                && let Some(&choice) = system::ImageVisibility::ALL.get(popup.indexOfSelectedItem() as usize) {
+                dispatch(Event::Press(Id::Settings, Cmd::ChooseImageVisibility(choice)))
+            }
+        }
+        #[unsafe(method(shelfModeChanged:))]
+        fn shelf_mode_changed(&self, popup: &NSPopUpButton) {
+            if self.identity() == Some(Id::Settings) && let index @ 0..=1 = popup.indexOfSelectedItem() {
+                dispatch(Event::Press(Id::Settings, Cmd::ChooseShelfMode(index == 1)))
+            }
+        }
+        #[unsafe(method(resetCursorRects))]
+        fn reset_text_cursors(&self){
+            unsafe{let _:()=msg_send![super(self), resetCursorRects];}
+            let regions=self.ivars().text_regions.borrow();
+            if !regions.is_empty(){
+                let caret=NSCursor::IBeamCursor();let visible=rr(self.visibleRect());
+                for region in regions.iter(){let r=region.clip(visible);if r.w>0.&&r.h>0.{self.addCursorRect_cursor(nr(r),&caret)}}
+            }
+        }
         #[unsafe(method(drawRect:))]
         fn draw(&self, _rect: NSRect) {
             self.ivars().scene.borrow().paint(true)
@@ -180,7 +225,7 @@ define_class!(
         fn shortcut(&self, e: &NSEvent) -> bool {
             // The native field editor owns copy, paste, select-all and undo.
             // In particular Cmd+C must never finish the entire screenshot.
-            if matches!(self.identity(),Some(Id::Editor(_))) && self.window().and_then(|w| w.firstResponder())
+            if matches!(self.identity(),Some(Id::Editor(_) | Id::Settings)) && self.window().and_then(|w| w.firstResponder())
                 .is_some_and(|r| r.downcast_ref::<NSTextView>().is_some()) {
                 false
             } else if matches!(
@@ -259,6 +304,16 @@ impl Canvas {
         if text.hasMarkedText() {
             return false;
         }
+        // A Shift-Return is a new line, whether the key binding resolved
+        // to insertLineBreak: or to the ordinary insertNewline: selector.
+        if selector == sel!(insertLineBreak:)
+            || (selector == sel!(insertNewline:)
+                && NSApplication::sharedApplication(mt())
+                    .currentEvent()
+                    .is_some_and(|e| e.modifierFlags().contains(NSEventModifierFlags::Shift)))
+        {
+            return false;
+        }
         let cmd = if selector == sel!(insertNewline:)
             || selector == sel!(insertNewlineIgnoringFieldEditor:)
         {
@@ -278,6 +333,7 @@ impl Canvas {
         let this = Self::alloc(mt()).set_ivars(Fields {
             id: Some(id),
             managed_drag: Cell::new(false),
+            text_regions: RefCell::new(Vec::new()),
             scene: RefCell::new(Scene::default()),
             backdrop: RefCell::new(None),
         });
@@ -317,6 +373,15 @@ impl Canvas {
             dispatch(Event::Key(id, binding(e)))
         }
     }
+    pub fn text_regions(&self, regions: Vec<Rect>) {
+        if *self.ivars().text_regions.borrow() == regions {
+            return;
+        }
+        self.ivars().text_regions.replace(regions);
+        if let Some(win) = self.window() {
+            win.invalidateCursorRectsForView(self)
+        }
+    }
     pub fn set_artwork(&self, scene: Scene) {
         self.ivars()
             .backdrop
@@ -340,6 +405,7 @@ impl Canvas {
         let native = self.subviews();
         let mut children: Vec<R<AnyObject>> = native
             .iter()
+            .filter(|v| !v.isHidden())
             .map(|v| v.into_super().into_super().into_super())
             .collect();
         let bounds = rr(self.bounds());
@@ -350,7 +416,15 @@ impl Canvas {
                 || label.is_empty()
                 || matches!(
                     cmd,
-                    Cmd::Noop | Cmd::Size(4) | Cmd::FocusSearch | Cmd::TextFocus
+                    Cmd::Noop
+                        | Cmd::Size(4)
+                        | Cmd::FocusSearch
+                        | Cmd::TextFocus
+                        | Cmd::Language
+                        | Cmd::SetHistory
+                        | Cmd::SetShelf
+                        | Cmd::ShelfMode
+                        | Cmd::ImageVisibility
                 )
             {
                 continue;
@@ -484,7 +558,7 @@ impl Window {
         panel.setFloatingPanel(id != Id::Settings);
         // Clicking a history row must not take the keyboard from the destination.
         // The native search field requests it when the user edits the query.
-        panel.setBecomesKeyOnlyIfNeeded(!matches!(id, Id::Settings | Id::Editor(_)));
+        panel.setBecomesKeyOnlyIfNeeded(!matches!(id, Id::Settings | Id::Editor(_) | Id::Reader));
         panel.setAcceptsMouseMovedEvents(true);
         panel.setIgnoresMouseEvents(passive);
         panel.setLevel(match id {
@@ -492,6 +566,7 @@ impl Window {
             Id::Preview | Id::Flight(_) => NSStatusWindowLevel + 2,
             Id::Editor(_) => NSScreenSaverWindowLevel,
             Id::Settings => NSNormalWindowLevel,
+            Id::Reader => NSFloatingWindowLevel + 4,
             _ => NSFloatingWindowLevel + 1,
         });
         let mut flags = NSWindowCollectionBehavior::FullScreenAuxiliary;
@@ -513,7 +588,10 @@ impl Window {
             // The native glass behind them samples the desktop without any
             // screen capture. The canvas keeps all mouse and keyboard handling.
             let host = NSView::initWithFrame(NSView::alloc(mt()), nr(bounds));
-            if matches!(id, Id::History | Id::Settings | Id::Movie(_) | Id::ZoomLog) {
+            if matches!(
+                id,
+                Id::History | Id::Settings | Id::Movie(_) | Id::ZoomLog | Id::Reader
+            ) {
                 // Diffuse the other app as a single surface, including space
                 // between groups and the footer of a non-key history window.
                 panel_surface = Some(glass::install_panel(&host, bounds));

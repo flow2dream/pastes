@@ -10,13 +10,26 @@ pub const WATCH: &str = "captureWatchScreenshots";
 pub const COPIED: &str = "captureCopiedImages";
 pub const VIDEOS: &str = "captureCopiedVideos";
 pub const FILES: &str = "captureCopiedFiles";
-pub const HIDE: &str = "captureHideImagesInHistory";
-pub const ADAPT: &str = "captureAdaptiveRetention";
+pub const NEW_FILES: &str = "newFileEnabled";
+const LEGACY_HIDE: &str = "captureHideImagesInHistory";
+const IMAGE_VISIBILITY: &str = "captureHistoryImageVisibility";
+const ADAPT: &str = "captureAdaptiveRetention";
 pub const PRODUCTION: &str = "com.pastes.app.pastes";
 pub const DEV: &str = "com.pastes.app.pastes.dev";
 pub const RUST_TRIAL: &str = "com.pastes.app.pastes.rust";
 pub const RUST_DEBUG: &str = "com.pastes.app.pastes.rust.debug";
 const VERSIONED_TRIAL: &str = "com.pastes.app.pastes.rust.trial.";
+
+// NSWorkspace also lists Finder Sync processes. Only the versioned host app
+// shares the trial history. Its nested .finder bundle must not block launch.
+fn versioned_trial_app(identifier: &str) -> bool {
+    let Some(version) = identifier.strip_prefix(VERSIONED_TRIAL) else {
+        return false;
+    };
+    let mut parts = version.split('.');
+    parts.clone().count() <= 3
+        && parts.all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
 
 /// Trial releases have distinct privacy entries but one preference domain.
 /// Never open that domain from tests, debug builds or the production app.
@@ -24,7 +37,7 @@ fn defaults(isolated: bool) -> R<NSUserDefaults> {
     if !isolated
         && NSBundle::mainBundle()
             .bundleIdentifier()
-            .is_some_and(|id| id.to_string().starts_with(VERSIONED_TRIAL))
+            .is_some_and(|id| versioned_trial_app(&id.to_string()))
     {
         let shared =
             NSUserDefaults::initWithSuiteName(NSUserDefaults::alloc(), Some(&ns(RUST_TRIAL)))
@@ -35,6 +48,21 @@ fn defaults(isolated: bool) -> R<NSUserDefaults> {
     NSUserDefaults::standardUserDefaults()
 }
 
+pub fn last_region(isolated: bool) -> Option<[f64; 8]> {
+    if isolated {
+        return None;
+    }
+    let s = defaults(false).stringForKey(&ns("lastScreenRegion"))?;
+    let r: [f64; 8] = serde_json::from_str(&s.to_string()).ok()?;
+    r.iter().all(|v| v.is_finite()).then_some(r)
+}
+pub fn save_region(r: [f64; 8]) {
+    if let Ok(value) = serde_json::to_string(&r) {
+        unsafe {
+            defaults(false).setObject_forKey(Some(&*ns(&value)), &ns("lastScreenRegion"));
+        }
+    }
+}
 pub fn other_trial_running() -> bool {
     let own = std::process::id() as i32;
     NSWorkspace::sharedWorkspace()
@@ -45,14 +73,79 @@ pub fn other_trial_running() -> bool {
                 && !app.isTerminated()
                 && app.bundleIdentifier().is_some_and(|id| {
                     let id = id.to_string();
-                    id == DEV || id == RUST_TRIAL || id.starts_with(VERSIONED_TRIAL)
+                    id == DEV || id == RUST_TRIAL || versioned_trial_app(&id)
                 })
         })
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    #[default]
+    Chinese,
+    English,
+}
+impl Language {
+    pub const ALL: &'static [Self] = &[Self::Chinese, Self::English];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Chinese => "简体中文",
+            Self::English => "English",
+        }
+    }
+    fn code(self) -> &'static str {
+        match self {
+            Self::Chinese => "zh_CN",
+            Self::English => "en",
+        }
+    }
+    fn from_code(code: &str) -> Self {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|lang| lang.code() == code)
+            .unwrap_or_default()
+    }
+}
+/// Display rules only. No preference deletes an image from the database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageVisibility {
+    HideShelved,
+    ShowAll,
+    HideAll,
+}
+impl ImageVisibility {
+    pub const ALL: [Self; 3] = [Self::HideShelved, Self::ShowAll, Self::HideAll];
+    pub fn label(self, p: &Prefs) -> &'static str {
+        match self {
+            Self::HideShelved => p.l("仅隐藏已上架", "Hide shelved only"),
+            Self::ShowAll => p.l("显示全部", "Show all"),
+            Self::HideAll => p.l("隐藏全部", "Hide all"),
+        }
+    }
+    fn code(self) -> &'static str {
+        match self {
+            Self::HideShelved => "shelved",
+            Self::ShowAll => "show",
+            Self::HideAll => "hide",
+        }
+    }
+    fn load(code: Option<&str>, legacy: Option<bool>) -> Self {
+        // Earlier releases saved even the default value when another setting
+        // changed. Never assume that an existing hide preference is disposable.
+        Self::ALL
+            .into_iter()
+            .find(|mode| Some(mode.code()) == code)
+            .unwrap_or(match legacy {
+                Some(true) => Self::HideAll,
+                Some(false) => Self::ShowAll,
+                None => Self::HideShelved,
+            })
+    }
+}
 #[derive(Clone)]
 pub struct Prefs {
-    pub en: bool,
+    pub language: Language,
+    pub new_files: bool,
     pub solid_panels: bool,
     pub history: i64,
     pub shelf: usize,
@@ -61,9 +154,10 @@ pub struct Prefs {
     pub copied: bool,
     pub videos: bool,
     pub files: bool,
-    pub hide: bool,
+    pub images: ImageVisibility,
+    pub index_text: bool,
     pub adaptive: bool,
-    pub bindings: [Binding; 3],
+    pub bindings: [Binding; PREFIX.len()],
     pub dev: bool,
     pub debug: bool,
     pub isolated: bool,
@@ -89,12 +183,17 @@ impl Prefs {
             key.code = int(&format!("{}_keyCode", PREFIX[i]), key.code as isize) as u32;
             key.mods = int(&format!("{}_modifiers", PREFIX[i]), key.mods as isize) as u32;
         }
-        let en = !isolated
-            && defaults
+        let language = if isolated {
+            Language::default()
+        } else {
+            defaults
                 .stringForKey(&ns("appLanguage"))
-                .is_some_and(|s| s.to_string() == "en");
+                .map(|v| Language::from_code(&v.to_string()))
+                .unwrap_or_default()
+        };
         Self {
-            en,
+            language,
+            new_files: flag(NEW_FILES, true),
             dev,
             debug,
             isolated,
@@ -107,7 +206,18 @@ impl Prefs {
             copied: flag(COPIED, true),
             videos: flag(VIDEOS, false),
             files: flag(FILES, false),
-            hide: flag(HIDE, true),
+            images: if isolated {
+                ImageVisibility::HideShelved
+            } else {
+                let code = defaults
+                    .stringForKey(&ns(IMAGE_VISIBILITY))
+                    .map(|v| v.to_string());
+                let legacy = defaults
+                    .objectForKey(&ns(LEGACY_HIDE))
+                    .map(|_| flag(LEGACY_HIDE, true));
+                ImageVisibility::load(code.as_deref(), legacy)
+            },
+            index_text: flag("indexImageText", false),
             adaptive: flag(ADAPT, false),
         }
     }
@@ -116,12 +226,8 @@ impl Prefs {
             return;
         }
         let d = defaults(self.isolated);
-        unsafe {
-            d.setObject_forKey(
-                Some(&*ns(if self.en { "en" } else { "zh_CN" })),
-                &ns("appLanguage"),
-            )
-        };
+        unsafe { d.setObject_forKey(Some(&*ns(self.language.code())), &ns("appLanguage")) };
+        unsafe { d.setObject_forKey(Some(&*ns(self.images.code())), &ns(IMAGE_VISIBILITY)) };
         d.setInteger_forKey(self.history as isize, &ns("maxClipboardItems"));
         d.setInteger_forKey(self.shelf as isize, &ns("captureMaximumItems"));
         for (key, b) in [
@@ -131,7 +237,10 @@ impl Prefs {
             (COPIED, self.copied),
             (VIDEOS, self.videos),
             (FILES, self.files),
-            (HIDE, self.hide),
+            (NEW_FILES, self.new_files),
+            // A previous version has only a binary visibility preference.
+            (LEGACY_HIDE, self.images != ImageVisibility::ShowAll),
+            ("indexImageText", self.index_text),
             (ADAPT, self.adaptive),
         ] {
             d.setBool_forKey(b, &ns(key))
@@ -159,8 +268,14 @@ impl Prefs {
             including_pins: self.adaptive,
         }
     }
+    pub fn english(&self) -> bool {
+        self.language == Language::English
+    }
     pub fn l<'a>(&self, zh: &'a str, en: &'a str) -> &'a str {
-        if self.en { en } else { zh }
+        match self.language {
+            Language::Chinese => zh,
+            Language::English => en,
+        }
     }
     pub fn display_name(&self) -> &'static str {
         if self.debug {
@@ -210,23 +325,6 @@ pub fn confirm(p: &Prefs, title: &str, message: &str, action: &str) -> bool {
     a.addButtonWithTitle(&ns(p.l("取消", "Cancel")));
     a.addButtonWithTitle(&ns(action));
     a.runModal() == 1001
-}
-pub fn input(p: &Prefs, title: &str, initial: &str, level: NSWindowLevel) -> Option<String> {
-    let a = duck_alert(Duck::Head);
-    a.window().setLevel(level);
-    a.setMessageText(&ns(title));
-    let field = NSTextField::initWithFrame(NSTextField::alloc(mt()), nr(rect(0., 0., 320., 30.)));
-    field.setBezeled(true);
-    field.setBezelStyle(NSTextFieldBezelStyle::RoundedBezel);
-    field.setFont(Some(&NSFont::systemFontOfSize_weight(14., 0.12)));
-    field.setAccessibilityLabel(Some(&ns(title)));
-    field.setStringValue(&ns(initial));
-    a.setAccessoryView(Some(&field));
-    a.addButtonWithTitle(&ns(p.l("确定", "OK")));
-    a.addButtonWithTitle(&ns(p.l("取消", "Cancel")));
-    a.window().setInitialFirstResponder(Some(&field));
-    unsafe { field.selectText(None) };
-    (a.runModal() == 1000).then(|| field.stringValue().to_string())
 }
 pub fn choose_files() -> Vec<PathBuf> {
     ui::activate();
@@ -482,5 +580,51 @@ pub fn recover_legacy(root: &Path) {
     }
     if unsafe { CFPreferencesAppSynchronize(&*domain) } != 0 {
         defaults.removeObjectForKey(&key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_visibility_preserves_saved_privacy_and_defaults_to_deduplication() {
+        use ImageVisibility::*;
+        assert_eq!(ImageVisibility::load(None, None), HideShelved);
+        assert_eq!(ImageVisibility::load(None, Some(true)), HideAll);
+        assert_eq!(ImageVisibility::load(Some("unknown"), Some(true)), HideAll);
+        assert_eq!(ImageVisibility::load(None, Some(false)), ShowAll);
+        for mode in ImageVisibility::ALL {
+            for prior in [None, Some(false), Some(true)] {
+                assert_eq!(ImageVisibility::load(Some(mode.code()), prior), mode);
+            }
+        }
+    }
+    #[test]
+    fn language_menu_uses_stable_preference_codes() {
+        assert_eq!(Language::from_code("zh_CN"), Language::Chinese);
+        assert_eq!(Language::from_code("en"), Language::English);
+        assert_eq!(Language::from_code("missing"), Language::default());
+        for lang in Language::ALL {
+            assert_eq!(Language::from_code(lang.code()), *lang);
+            assert_eq!(
+                Language::ALL
+                    .iter()
+                    .filter(|v| v.name() == lang.name())
+                    .count(),
+                1
+            );
+        }
+    }
+    #[test]
+    fn finder_extension_does_not_lock_trial_history() {
+        for version in ["1", "1.6", "2.0.1", env!("CARGO_PKG_VERSION")] {
+            let app = format!("{VERSIONED_TRIAL}{version}");
+            assert!(versioned_trial_app(&app));
+            assert!(!versioned_trial_app(&format!("{app}.finder")));
+        }
+        for suffix in ["", "2..0", ".2", "debug", "1.0.0.0"] {
+            assert!(!versioned_trial_app(&format!("{VERSIONED_TRIAL}{suffix}")));
+        }
     }
 }
